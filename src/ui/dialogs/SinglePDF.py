@@ -1,6 +1,7 @@
 import os
 import re
-import sys 
+import sys
+from ...config.remote_config import remote_config
 
 _fpdf_error = ""
 try:
@@ -227,7 +228,7 @@ def add_metadata_page(pdf, post, font_family):
     
     link = post.get('original_link')
     if not link and post.get('service') and post.get('user') and post.get('id'):
-        link = f"https://kemono.su/{post['service']}/user/{post['user']}/post/{post['id']}"
+        link = remote_config.build_user_url("kemono", post['service'], post['user'], post_id=post['id'], use_server_for_discord=False)
     
     add_info_row("Original Link", link, link_url=link)
     

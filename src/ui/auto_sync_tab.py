@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt, QThread, Signal, Slot, QUrl, QSize, QTimer
 
 from ..core.platform_database import PlatformDatabaseManager
 from .assets import get_asset_path
+from ..config.remote_config import remote_config
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1075,8 +1076,7 @@ class AutoSyncTabWidget(QWidget):
 
     def _copy_creator_url(self, service: str, creator_id: str):
         svc = service.lower().strip()
-        url_type = "server" if svc == "discord" else "user"
-        url = f"https://pawchive.pw/{svc}/{url_type}/{creator_id}"
+        url = remote_config.build_user_url("pawchive", svc, creator_id, use_server_for_discord=True)
         QApplication.clipboard().setText(url)
 
     def _delete_creator_from_db(self, platform_name, creator_id, creator_name):

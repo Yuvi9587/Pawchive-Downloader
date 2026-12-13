@@ -19,6 +19,7 @@ import cloudscraper
 from requests.adapters import HTTPAdapter      
 from urllib3.util.retry import Retry           
 from ..utils.file_utils import clean_folder_name
+from ..config.remote_config import remote_config
 
 try:
     from Crypto.Cipher import AES
@@ -32,7 +33,7 @@ try:
 except ImportError:
     GDRIVE_AVAILABLE = False
 
-MEGA_API_URL = "https://g.api.mega.co.nz"
+MEGA_API_URL = remote_config.get("cloud_hosts.mega_api_url", "https://g.api.mega.co.nz")
 MIN_SIZE_FOR_MULTIPART_MEGA = 20 * 1024 * 1024
 NUM_PARTS_FOR_MEGA = 5
 
@@ -283,7 +284,8 @@ def download_mega_file(mega_url, download_path, logger_func=print, progress_call
     folder_match = re.search(r'mega(?:\.co)?\.nz/folder/([a-zA-Z0-9]+)#([a-zA-Z0-9_.-]+)', mega_url)
     file_match = re.search(r'mega(?:\.co)?\.nz/(?:file/|#!)?([a-zA-Z0-9]+)(?:#|!)([a-zA-Z0-9_.-]+)', mega_url)
     session = requests.Session()
-    session.headers.update({'User-Agent': 'Kemono-Downloader/1.0'})
+    session.headers.update({'User-Agent': remote_config.get("headers.mega_user_agent", "Kemono-Downloader/1.0")})
+    mega_api_url = remote_config.get("cloud_hosts.mega_api_url", MEGA_API_URL).rstrip("/")
 
     if folder_match:
         folder_id, folder_key = folder_match.groups()
@@ -325,7 +327,7 @@ def download_mega_file(mega_url, download_path, logger_func=print, progress_call
 
                 params = {'n': folder_id}
                 payload = [{"a": "g", "g": 1, "n": file_data['h']}]
-                response = session.post(f"{MEGA_API_URL}/cs", params=params, json=payload, timeout=20)
+                response = session.post(f"{mega_api_url}/cs", params=params, json=payload, timeout=20)
                 response.raise_for_status()
                 res_json = response.json()
                 
@@ -371,7 +373,7 @@ def download_mega_file(mega_url, download_path, logger_func=print, progress_call
         file_id, file_key = file_match.groups()
         try:
             payload = [{"a": "g", "p": file_id}]
-            response = session.post(f"{MEGA_API_URL}/cs", json=payload, timeout=20)
+            response = session.post(f"{mega_api_url}/cs", json=payload, timeout=20)
             res_json = response.json()
             if isinstance(res_json, list) and res_json and isinstance(res_json[0], int):
                 logger_func(f"   [Mega] ❌ API Error {res_json[0]}. Link may be invalid or removed.")
@@ -386,7 +388,7 @@ def download_mega_file(mega_url, download_path, logger_func=print, progress_call
             
             file_name = attrs.get('n', f"unknown_file_{file_id}")
             payload_dl = [{"a": "g", "g": 1, "p": file_id}]
-            response_dl = session.post(f"{MEGA_API_URL}/cs", json=payload_dl, timeout=20)
+            response_dl = session.post(f"{mega_api_url}/cs", json=payload_dl, timeout=20)
             dl_temp_url = response_dl.json()[0]['g']
             file_info_obj = {'file_name': file_name, 'file_size': file_size, 'dl_url': dl_temp_url, 'file_key': file_key}
             
@@ -564,7 +566,8 @@ def download_gofile_folder(
 
     try:
         logger_func("   [Gofile] Creating temporary guest account for API token...")
-        response = session.post("https://api.gofile.io/accounts", timeout=20)
+        gofile_accounts_url = remote_config.get("cloud_hosts.gofile_accounts_url", "https://api.gofile.io/accounts")
+        response = session.post(gofile_accounts_url, timeout=20)
         response.raise_for_status()
         token_data = response.json()
 
@@ -592,7 +595,11 @@ def download_gofile_folder(
     wt_token = hashlib.sha256(data.encode()).hexdigest()
 
     try:
-        api_url = f"https://api.gofile.io/contents/{content_id}?cache=true&sortField=createTime&sortDirection=1"
+        gofile_tpl = remote_config.get(
+            "cloud_hosts.gofile_contents_url_template",
+            "https://api.gofile.io/contents/{content_id}?cache=true&sortField=createTime&sortDirection=1"
+        )
+        api_url = gofile_tpl.format(content_id=content_id)
 
         logger_func(f"   [Gofile] Fetching folder contents for ID: {content_id}")
 

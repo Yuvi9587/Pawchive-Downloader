@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from .assets import get_asset_path
 from ..config.constants import APP_VERSION
+from ..config.remote_config import remote_config
 
 
 class AboutTopicWidget(QWidget):
@@ -178,7 +179,7 @@ class AboutTabWidget(QWidget):
         paw_icon_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         paw_icon_btn.setToolTip("Visit Pawchive.pw")
         paw_icon_btn.setStyleSheet("background: transparent; border: none;")
-        paw_icon_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://pawchive.pw")))
+        paw_icon_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(remote_config.get("links.pawchive_website", "https://pawchive.pw"))))
         header_layout.addWidget(paw_icon_btn)
 
         # Titles
@@ -243,9 +244,9 @@ class AboutTabWidget(QWidget):
             btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
             return btn
 
-        links_box.addWidget(_make_link_btn("Pawchive.pw", get_asset_path("assets/Svg/paw-print.svg"), "https://pawchive.pw"))
-        links_box.addWidget(_make_link_btn("GitHub", get_asset_path("assets/github.png"), "https://github.com/Yuvi63771/Kemono-Downloader"))
-        links_box.addWidget(_make_link_btn("Discord", get_asset_path("assets/discord.png"), "https://discord.gg/BqP64XTdJN"))
+        links_box.addWidget(_make_link_btn("Pawchive.pw", get_asset_path("assets/Svg/paw-print.svg"), remote_config.get("links.pawchive_website", "https://pawchive.pw")))
+        links_box.addWidget(_make_link_btn("GitHub", get_asset_path("assets/github.png"), remote_config.get("links.about_github_repo", "https://github.com/Yuvi63771/Kemono-Downloader")))
+        links_box.addWidget(_make_link_btn("Discord", get_asset_path("assets/discord.png"), remote_config.get("links.discord_invite", "https://discord.gg/BqP64XTdJN")))
 
         header_layout.addLayout(links_box)
         root_layout.addWidget(header_frame)

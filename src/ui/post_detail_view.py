@@ -25,6 +25,7 @@ from PySide6.QtGui import (
 )
 
 from ..ui.assets import get_asset_path, get_asset_html_path
+from ..config.remote_config import remote_config
 from .creators_tab import format_relative_time, CreatorMediaManager
 from .media_viewer import (
     VideoPlayerWidget, ImageZoomView, GifPlayerWidget,
@@ -81,13 +82,10 @@ class _PostDetailFetchWorker(QThread):
 
         # 2. Network fetch
         url_type = "server" if self.service == "discord" else "user"
-        api_url = f"https://pawchive.pw/api/v1/{self.service}/{url_type}/{self.creator_id}/post/{self.post_id}"
+        paw_dom = remote_config.get_domain("pawchive", "primary_domain")
+        api_url = remote_config.get_endpoint_url(paw_dom, "post", service=self.service, url_type=url_type, user_id=self.creator_id, post_id=self.post_id)
 
-        headers = {
-            "User-Agent": "PawchiveClient/1.0.5 (Desktop App)",
-            "Accept": "application/json",
-            "Referer": "https://pawchive.pw/"
-        }
+        headers = remote_config.get_headers("pawchive_client", referer=f"https://{paw_dom}/", accept="application/json")
 
         try:
             resp = requests.get(api_url, headers=headers, timeout=12)
@@ -186,13 +184,10 @@ class _PostRevisionsFetchWorker(QThread):
 
         # 2. Network fetch
         url_type = "server" if self.service == "discord" else "user"
-        api_url = f"https://pawchive.pw/api/v1/{self.service}/{url_type}/{self.creator_id}/post/{self.post_id}/revisions"
+        paw_dom = remote_config.get_domain("pawchive", "primary_domain")
+        api_url = remote_config.get_endpoint_url(paw_dom, "revisions", service=self.service, url_type=url_type, user_id=self.creator_id, post_id=self.post_id)
 
-        headers = {
-            "User-Agent": "PawchiveClient/1.0.5 (Desktop App)",
-            "Accept": "application/json",
-            "Referer": "https://pawchive.pw/"
-        }
+        headers = remote_config.get_headers("pawchive_client", referer=f"https://{paw_dom}/", accept="application/json")
 
         try:
             resp = requests.get(api_url, headers=headers, timeout=12)
@@ -245,15 +240,15 @@ class _ThumbDownloadTask(QRunnable):
 
             os.makedirs(os.path.dirname(self.disk_path), exist_ok=True)
             if not os.path.exists(self.disk_path):
-                headers = {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                    "Referer": "https://pawchive.pw/"
-                }
+                paw_dom = remote_config.get_domain("pawchive", "primary_domain")
+                headers = remote_config.get_headers("browser", referer=f"https://{paw_dom}/")
                 urls_to_try = [self.url]
-                if "img.pawchive.pw" in self.url:
-                    urls_to_try.append(self.url.replace("img.pawchive.pw", "img.kemono.su"))
-                elif "img.kemono.su" in self.url:
-                    urls_to_try.append(self.url.replace("img.kemono.su", "img.pawchive.pw"))
+                paw_img = remote_config.get_img_host("pawchive")
+                kemono_img = remote_config.get_img_host("kemono")
+                if paw_img in self.url:
+                    urls_to_try.append(self.url.replace(paw_img, kemono_img))
+                elif kemono_img in self.url:
+                    urls_to_try.append(self.url.replace(kemono_img, paw_img))
 
                 for u in urls_to_try:
                     if self.generation != self.get_current_gen():
@@ -595,13 +590,10 @@ class _CommentsFetchWorker(QThread):
 
         # 2. Fetch from network
         url_type = "server" if self.service == "discord" else "user"
-        api_url = f"https://pawchive.pw/api/v1/{self.service}/{url_type}/{self.creator_id}/post/{self.post_id}/comments"
+        paw_dom = remote_config.get_domain("pawchive", "primary_domain")
+        api_url = remote_config.get_endpoint_url(paw_dom, "comments", service=self.service, url_type=url_type, user_id=self.creator_id, post_id=self.post_id)
 
-        headers = {
-            "User-Agent": "PawchiveClient/1.0.5 (Desktop App)",
-            "Accept": "application/json",
-            "Referer": "https://pawchive.pw/"
-        }
+        headers = remote_config.get_headers("pawchive_client", referer=f"https://{paw_dom}/", accept="application/json")
 
         try:
             resp = requests.get(api_url, headers=headers, timeout=12)
@@ -3468,8 +3460,7 @@ class PostDetailView(QWidget):
         ).lower().strip()
         cid = str(self.post.get("_creator_id") or self.post.get("user") or "").strip()
         pid = str(self.post.get("id") or "").strip()
-        url_type = "server" if svc == "discord" else "user"
-        return f"https://pawchive.pw/{svc}/{url_type}/{cid}/post/{pid}"
+        return remote_config.build_user_url("pawchive", svc, cid, post_id=pid, use_server_for_discord=True)
 
     def _copy_post_url(self):
         url = self._get_direct_post_url()

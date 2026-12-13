@@ -15,6 +15,7 @@ import hashlib
 from .visual_sorter import VisualSorter
 from .database_manager import DatabaseManager
 from .platform_database import PlatformDatabaseManager
+from ..config.remote_config import remote_config
 from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError, Future
 from io import BytesIO
 import urllib.parse
@@ -323,7 +324,7 @@ class PostProcessorWorker:
         # 3. Dynamic profile fetch from API if not yet resolved
         if service and user_id:
             try:
-                domain = getattr(self, 'domain_override', None) or "pawchive.pw"
+                domain = getattr(self, 'domain_override', None) or remote_config.get_domain("pawchive", "primary_domain")
                 profile = fetch_creator_profile(service, user_id, api_domain=domain, proxies=getattr(self, 'proxies', None))
                 if profile and profile.get("name") and not str(profile["name"]).isdigit():
                     name_found = profile["name"].strip()
@@ -412,11 +413,7 @@ class PostProcessorWorker:
                         parsed_url = urlparse(self.api_url_input)
                         api_domain = parsed_url.netloc
                         creator_page_url = f"https://{api_domain}/{self.service}/user/{self.user_id}"
-                        headers = {
-                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                            'Referer': creator_page_url,
-                            'Accept': '*/*'
-                        }
+                        headers = remote_config.get_headers("browser", referer=creator_page_url, accept="*/*")
                         comments_data = fetch_post_comments(api_domain, self.service, self.user_id, post_id, headers, self.logger, self.cancellation_event, self.pause_event)
                     except Exception as e:
                         self.logger(f"   ⚠️ [Combined] Error fetching comments: {e}")
@@ -524,26 +521,111 @@ class PostProcessorWorker:
             return self .dynamic_filter_holder .get_filters ()
         return self .filter_character_list_objects_initial 
 
-    def _find_valid_subdomain(self, url: str, max_subdomains: int = 4) -> str:
+    def _find_working_pawchive_url(self, failed_url: str, headers: dict, cookies=None) -> str:
+        """
+        Rotates through all configured Pawchive CDN file_hosts when the current host fails.
+        Skips signed/tokenized URLs that are bound to a specific host.
+        """
+        try:
+            parsed = urlparse(failed_url)
+        except Exception:
+            return None
+
+        current_host = (parsed.netloc or "").lower()
+        if not current_host:
+            return None
+
+        if "/data/" not in (parsed.path or "").lower():
+            return None
+
+        query_low = (parsed.query or "").lower()
+        if any(tok in query_low for tok in ("token=", "sig=", "signature=", "expires=", "x-amz-", "e=", "s=")):
+            return None
+
+        all_hosts = remote_config.get_file_hosts("pawchive")
+        if not all_hosts:
+            return None
+
+        # Prefer hosts sharing the same TLD (.pw / .st) first, then try remaining hosts
+        same_tld = []
+        other_hosts = []
+        current_tld = current_host.rsplit(".", 1)[-1] if "." in current_host else ""
+        for h in all_hosts:
+            if h.lower() == current_host:
+                continue
+            if current_tld and h.lower().endswith("." + current_tld):
+                same_tld.append(h)
+            else:
+                other_hosts.append(h)
+
+        for cand_host in same_tld + other_hosts:
+            if self.check_cancel():
+                return None
+            cand_url = parsed._replace(netloc=cand_host).geturl()
+            probe_resp = None
+            try:
+                probe_resp = requests.get(
+                    cand_url,
+                    headers=headers,
+                    timeout=(8, 12),
+                    stream=True,
+                    cookies=cookies,
+                    proxies=self.proxies,
+                    verify=False,
+                )
+                if probe_resp.status_code == 200:
+                    self.logger(f"   ✅ [Pawchive] Switched to working CDN host '{cand_host}'.")
+                    return cand_url
+                if probe_resp.status_code == 403 and CURL_CFFI_AVAILABLE:
+                    probe_resp.close()
+                    probe_resp = cffi_requests.get(
+                        cand_url,
+                        headers=headers,
+                        timeout=12,
+                        stream=True,
+                        cookies=cookies if cookies else {},
+                        proxies=self.proxies or {},
+                        impersonate="chrome120",
+                        verify=False,
+                    )
+                    if probe_resp.status_code == 200:
+                        self.logger(f"   ✅ [Pawchive] Switched to working CDN host '{cand_host}'.")
+                        return cand_url
+            except Exception:
+                continue
+            finally:
+                if probe_resp is not None:
+                    try:
+                        probe_resp.close()
+                    except Exception:
+                        pass
+        return None
+
+    def _find_valid_subdomain(self, url: str, max_subdomains: int = None) -> str:
         """
         Attempts to find a working subdomain for a Kemono/Coomer URL that returned a 403 error.
         Returns the original URL if no other valid subdomain is found.
         """
         parsed_url = urlparse(url)
         original_domain = parsed_url.netloc
+        plat = remote_config.identify_platform(original_domain) or "kemono"
+        if max_subdomains is None:
+            max_subdomains = int(remote_config.get(f"platforms.{plat}.max_subdomains", 4) or 4)
+        sub_tpl = remote_config.get(f"platforms.{plat}.subdomain_template", "n{i}.{base_domain}")
+        ua = remote_config.get("headers.browser_user_agent", "Mozilla/5.0")
 
         for i in range(1, max_subdomains + 1):
             domain_parts = original_domain.split('.')
             if len(domain_parts) > 1:
                 base_domain = ".".join(domain_parts[-2:])
-                new_domain = f"n{i}.{base_domain}"
+                new_domain = sub_tpl.format(i=i, base_domain=base_domain)
             else:
                 continue 
 
             new_url = parsed_url._replace(netloc=new_domain).geturl()
             
             try:
-                with requests.head(new_url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=5, allow_redirects=True, proxies=self.proxies, verify=False) as resp:
+                with requests.head(new_url, headers={'User-Agent': ua}, timeout=5, allow_redirects=True, proxies=self.proxies, verify=False) as resp:
                     if resp.status_code == 200:
                         return new_url
             except requests.RequestException:
@@ -618,11 +700,7 @@ class PostProcessorWorker:
         if self._check_pause(f"File download prep for '{file_info.get('name', 'unknown file')}'"):
             return 0, 1, "", False, FILE_DOWNLOAD_STATUS_SKIPPED, None
         
-        file_download_headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Referer': post_page_url,
-            'Accept': '*/*'
-        }
+        file_download_headers = remote_config.get_headers("browser", referer=post_page_url, accept="*/*")
 
         cookies_to_use_for_file = None
         if self.use_cookie:
@@ -961,6 +1039,7 @@ class PostProcessorWorker:
         last_exception_for_retry_later = None
         is_permanent_error = False
         data_to_write_io = None
+        tried_pawchive_rotation = False
 
         for attempt_num_single_stream in range(max_retries + 1):
             response = None
@@ -975,7 +1054,7 @@ class PostProcessorWorker:
                 self._emit_signal('file_progress', api_original_filename, (0, 0))
                 current_url_to_try = file_url
                 response = requests.get(current_url_to_try, headers=file_download_headers, timeout=(15, 20), stream=True, cookies=cookies_to_use_for_file, proxies=self.proxies, verify=False)
-                if response.status_code == 403 and ('kemono.' in current_url_to_try or 'coomer.' in current_url_to_try):
+                if response.status_code == 403 and remote_config.identify_platform(current_url_to_try) in ('kemono', 'coomer'):
                     self.logger(f"   ⚠️ Got 403 Forbidden for '{api_original_filename}'. Attempting subdomain rotation...")
                     new_url = self._find_valid_subdomain(current_url_to_try)
                     if new_url != current_url_to_try:
@@ -997,6 +1076,31 @@ class PostProcessorWorker:
                         impersonate="chrome120",
                         verify=False
                     )
+                if (
+                    not single_attempt_only
+                    and not tried_pawchive_rotation
+                    and response.status_code in (403, 404, 500, 502, 503, 504)
+                    and remote_config.identify_platform(current_url_to_try) == 'pawchive'
+                ):
+                    tried_pawchive_rotation = True
+                    self.logger(f"   ⚠️ [Pawchive] Host returned HTTP {response.status_code} for '{api_original_filename}'. Trying fallback file_hosts...")
+                    new_url = self._find_working_pawchive_url(current_url_to_try, file_download_headers, cookies_to_use_for_file)
+                    if new_url and new_url != current_url_to_try:
+                        file_url = new_url
+                        response.close()
+                        response = requests.get(new_url, headers=file_download_headers, timeout=(15, 20), stream=True, cookies=cookies_to_use_for_file, proxies=self.proxies, verify=False)
+                        if response.status_code == 403 and CURL_CFFI_AVAILABLE:
+                            response.close()
+                            response = cffi_requests.get(
+                                new_url,
+                                headers=file_download_headers,
+                                timeout=20,
+                                stream=True,
+                                cookies=cookies_to_use_for_file if cookies_to_use_for_file else {},
+                                proxies=self.proxies or {},
+                                impersonate="chrome120",
+                                verify=False
+                            )
                 response.raise_for_status()
                 total_size_bytes = int(response.headers.get('Content-Length', 0))
 
@@ -1090,36 +1194,28 @@ class PostProcessorWorker:
                         if os.path.exists(current_single_stream_part_path): os.remove(current_single_stream_part_path)
                         raise
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout, http.client.IncompleteRead) as e:
-                # Pawchive.st CDN fallback: if file.pawchive.st fails to resolve (DNS error),
-                # immediately try fox.pawchive.st before falling back to the normal retry loop.
-                # Skip this for pending posts (single_attempt_only) — no point trying the fallback.
-                if (not single_attempt_only
-                        and ('file.pawchive.st' in file_url or 'file.pawchive.pw' in file_url)
-                        and isinstance(e, requests.exceptions.ConnectionError)):
-                    fallback_url = file_url.replace('file.pawchive.st', 'fox.pawchive.st', 1).replace('file.pawchive.pw', 'fox.pawchive.pw', 1)
-                    self.logger(f"   ⚠️ [Pawchive] 'file.pawchive' unreachable for '{api_original_filename}'. Trying fallback 'fox.pawchive'...")
-                    try:
-                        if response: response.close()
-                        response = requests.get(fallback_url, headers=file_download_headers, timeout=(15, 20), stream=True, cookies=cookies_to_use_for_file, proxies=self.proxies, verify=False)
-                        response.raise_for_status()
-                        # Fallback succeeded — update file_url so subsequent retries also use fox.
-                        file_url = fallback_url
-                        self.logger(f"   ✅ [Pawchive] Fallback to 'fox.pawchive' succeeded. Continuing download.")
-                        # Re-raise nothing; fall through to the response-processing code on next iteration.
-                        last_exception_for_retry_later = e  # keep for reference
-                        # Close this response cleanly; the outer loop will re-open on next attempt
-                        response.close()
-                        response = None
-                    except Exception as fallback_e:
-                        self.logger(f"   ❌ [Pawchive] Fallback 'fox.pawchive' also failed for '{api_original_filename}': {fallback_e}")
-                        last_exception_for_retry_later = fallback_e
-                else:
-                    if response:
-                        try: response.close()
-                        except Exception: pass
-                        response = None
-                    self.logger(f"   ⚠️ Connection interrupted/timed out for '{api_original_filename}': {e}. Retrying ({attempt_num_single_stream + 1}/{max_retries + 1})...")
-                    last_exception_for_retry_later = e
+                if (
+                    not single_attempt_only
+                    and not tried_pawchive_rotation
+                    and remote_config.identify_platform(file_url) == 'pawchive'
+                ):
+                    tried_pawchive_rotation = True
+                    self.logger(f"   ⚠️ [Pawchive] Host unreachable/timed out for '{api_original_filename}'. Trying fallback file_hosts...")
+                    new_url = self._find_working_pawchive_url(file_url, file_download_headers, cookies_to_use_for_file)
+                    if new_url and new_url != file_url:
+                        file_url = new_url
+                        last_exception_for_retry_later = e
+                        if response:
+                            try: response.close()
+                            except Exception: pass
+                            response = None
+                        continue
+                if response:
+                    try: response.close()
+                    except Exception: pass
+                    response = None
+                self.logger(f"   ⚠️ Connection interrupted/timed out for '{api_original_filename}': {e}. Retrying ({attempt_num_single_stream + 1}/{max_retries + 1})...")
+                last_exception_for_retry_later = e
 
             except requests.exceptions.RequestException as e:
                 status_code = e.response.status_code if e.response is not None else None
@@ -1675,7 +1771,7 @@ class PostProcessorWorker:
             # "scraped"  = file has been successfully scraped and should be downloadable.
             # ---------------------------------------------------------------------------
             _api_domain_for_preview = urlparse(self.api_url_input).netloc.lower()
-            _is_pawchive = 'pawchive.st' in _api_domain_for_preview or 'pawchive.pw' in _api_domain_for_preview
+            _is_pawchive = remote_config.identify_platform(_api_domain_for_preview) == 'pawchive' or 'pawchive' in _api_domain_for_preview
             _is_pawchive_pending_post = False
 
             if _is_pawchive and self.service != 'discord':
@@ -1690,6 +1786,23 @@ class PostProcessorWorker:
                 elif preview_state == 'scraped':
                     self.logger(f"   ✅ [Pawchive] Post {post_id} preview_state='scraped'. Files should be available.")
 
+            def _file_needs_temp_url(f_obj):
+                if not isinstance(f_obj, dict):
+                    return False
+                if f_obj.get('temp_download_url') or f_obj.get('temp_url') or f_obj.get('url'):
+                    return False
+                return bool(f_obj.get('preview_only') or f_obj.get('deferred'))
+
+            pawchive_needs_temp_fetch = (
+                _is_pawchive
+                and self.service != 'discord'
+                and not self.post.get('_single_post_fetched')
+                and (
+                    _file_needs_temp_url(post_main_file_info)
+                    or any(_file_needs_temp_url(a) for a in (post_attachments or []))
+                )
+            )
+
             content_is_needed = (
                 self.show_external_links or self.extract_links_only or self.scan_content_for_images or
                 (self.filter_mode == 'text_only' and self.text_only_scope == 'content') or
@@ -1697,21 +1810,22 @@ class PostProcessorWorker:
                 (self.manga_mode_active and self.manga_filename_style == STYLE_CUSTOM and '{content}' in self.manga_custom_filename_format)
             )
 
-            if content_is_needed and self.post.get('content') is None and self.service != 'discord':
-                self.logger(f"   Post {post_id} is missing 'content' field, fetching full data...")
+            if ((content_is_needed and self.post.get('content') is None) or pawchive_needs_temp_fetch) and self.service != 'discord':
+                if pawchive_needs_temp_fetch:
+                    self.logger(f"   🔄 [Pawchive] Post {post_id} has temporary/deferred files; fetching full post data for direct URLs...")
+                else:
+                    self.logger(f"   Post {post_id} is missing 'content' field, fetching full data...")
                 parsed_url = urlparse(self.api_url_input)
                 api_domain = parsed_url.netloc
                 creator_page_url = f"https://{api_domain}/{self.service}/user/{self.user_id}"
-                headers = {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    'Referer': creator_page_url,
-                    'Accept': '*/*'
-                    }
+                headers = remote_config.get_headers("browser", referer=creator_page_url, accept="*/*")
                 cookies = prepare_cookies_for_request(self.use_cookie, self.cookie_text, self.selected_cookie_file, self.app_base_dir, self.logger, target_domain=api_domain)  
                 full_post_data = fetch_single_post_data(api_domain, self.service, self.user_id, post_id, headers, self.logger, cookies_dict=cookies, proxies=self.proxies)              
                 if full_post_data:
                     self.logger("   ✅ Full post data fetched successfully.")
+                    full_post_data['_single_post_fetched'] = True
                     self.post = full_post_data
+                    post_data = self.post
                     post_title = self.post.get('title', '') or 'untitled_post'
                     post_main_file_info = self.post.get('file')
                     post_attachments = self.post.get('attachments', [])
@@ -1744,11 +1858,7 @@ class PostProcessorWorker:
             else:
                 post_page_url = f"https://{parsed_api_url.netloc}/{self.service}/user/{self.user_id}/post/{post_id}"
 
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Referer': post_page_url,
-                'Accept': '*/*'
-                }
+            headers = remote_config.get_headers("browser", referer=post_page_url, accept="*/*")
             link_pattern = re.compile(r"""<a\s+.*?href=["'](https?://[^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
             effective_unwanted_keywords_for_folder_naming = self.unwanted_keywords.copy()
             is_full_creator_download_no_char_filter = not self.target_post_id_from_initial_url and not current_character_filters
@@ -1826,11 +1936,7 @@ class PostProcessorWorker:
                 
                 parsed_url = urlparse(self.api_url_input)
                 api_domain = parsed_url.netloc
-                rev_headers = {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                    'Referer': f'https://{api_domain}/',
-                    'Accept': '*/*'
-                }
+                rev_headers = remote_config.get_headers("browser", referer=f'https://{api_domain}/', accept="*/*")
                 
                 rev_cookies = None
                 if self.use_cookie:
@@ -1866,17 +1972,24 @@ class PostProcessorWorker:
                     if found_rev_files > 0:
                         self.logger(f"   Found {found_rev_files} recovered file(s) from history.")
 
+            def _file_source_key(f_obj):
+                if not isinstance(f_obj, dict):
+                    return None
+                return f_obj.get('path') or f_obj.get('temp_download_url') or f_obj.get('url') or f_obj.get('temp_url')
+
             unique_paths_for_count = set()
-            if post_main_file_info and isinstance(post_main_file_info, dict) and post_main_file_info.get('path'):
-                unique_paths_for_count.add(post_main_file_info['path'])
+            main_src_key = _file_source_key(post_main_file_info)
+            if main_src_key:
+                unique_paths_for_count.add(main_src_key)
             
             for att_info in post_attachments:
-                if isinstance(att_info, dict) and att_info.get('path'):
-                    unique_paths_for_count.add(att_info['path'])
+                att_src_key = _file_source_key(att_info)
+                if att_src_key:
+                    unique_paths_for_count.add(att_src_key)
             
             num_potential_files_in_post = len(unique_paths_for_count)
             if num_potential_files_in_post == 0:
-                num_potential_files_in_post = len(post_attachments or []) + (1 if post_main_file_info and post_main_file_info.get('path') else 0)
+                num_potential_files_in_post = len(post_attachments or []) + (1 if main_src_key else 0)
 
             if self.min_files_threshold is not None and num_potential_files_in_post < self.min_files_threshold:
                 self.logger(f"   -> Skip Post (Min Files Threshold): Post has {num_potential_files_in_post} files (< {self.min_files_threshold}).")
@@ -1948,17 +2061,24 @@ class PostProcessorWorker:
 
             all_files_from_post_api_for_char_check = []
             api_file_domain_for_char_check = urlparse(self.api_url_input).netloc
-            if not api_file_domain_for_char_check or ('kemono' not in api_file_domain_for_char_check.lower() and 'coomer' not in api_file_domain_for_char_check.lower() and 'pawchive.st' not in api_file_domain_for_char_check.lower() and 'pawchive.pw' not in api_file_domain_for_char_check.lower()):
-                api_file_domain_for_char_check = "coomer.su" if self.service.lower() in ['onlyfans', 'fansly', 'candfans'] else "kemono.su"
-            if post_main_file_info and isinstance(post_main_file_info, dict) and post_main_file_info.get('path'):
-                original_api_name = post_main_file_info.get('name') or os.path.basename(post_main_file_info['path'].lstrip('/'))
-                if original_api_name:
-                    all_files_from_post_api_for_char_check.append({'_original_name_for_log': original_api_name})
+            if not api_file_domain_for_char_check or not remote_config.identify_platform(api_file_domain_for_char_check):
+                coomer_svcs = set(remote_config.get("platforms.coomer.favorites_services", ['onlyfans', 'fansly', 'candfans']) or [])
+                api_file_domain_for_char_check = remote_config.get_domain("coomer", "fallback_domain") if self.service.lower() in coomer_svcs else remote_config.get_domain("kemono", "fallback_domain")
+            def _char_check_name(f_obj):
+                if not isinstance(f_obj, dict):
+                    return None
+                src = f_obj.get('path') or f_obj.get('temp_download_url') or f_obj.get('url') or f_obj.get('temp_url')
+                if not src:
+                    return None
+                return f_obj.get('name') or os.path.basename(urlparse(src).path.lstrip('/'))
+
+            main_char_name = _char_check_name(post_main_file_info)
+            if main_char_name:
+                all_files_from_post_api_for_char_check.append({'_original_name_for_log': main_char_name})
             for att_info in post_attachments:
-                if isinstance(att_info, dict) and att_info.get('path'):
-                    original_api_att_name = att_info.get('name') or os.path.basename(att_info['path'].lstrip('/'))
-                    if original_api_att_name:
-                        all_files_from_post_api_for_char_check.append({'_original_name_for_log': original_api_att_name})
+                att_char_name = _char_check_name(att_info)
+                if att_char_name:
+                    all_files_from_post_api_for_char_check.append({'_original_name_for_log': att_char_name})
 
             if current_character_filters and self.char_filter_scope == CHAR_SCOPE_COMMENTS and self.service != 'discord':
                 self.logger(f"   [Char Scope: Comments] Phase 1: Checking post files for matches before comments for post ID '{post_id}'.")
@@ -1990,9 +2110,9 @@ class PostProcessorWorker:
                     try:
                         parsed_input_url_for_comments = urlparse(self.api_url_input)
                         api_domain_for_comments = parsed_input_url_for_comments.netloc
-                        if not any(d in api_domain_for_comments.lower() for d in ['kemono.su', 'kemono.party', 'kemono.cr', 'pawchive.st', 'pawchive.pw', 'coomer.su', 'coomer.party', 'coomer.st']):
+                        if not remote_config.is_known_domain(api_domain_for_comments):
                             self.logger(f"⚠️ Unrecognized domain '{api_domain_for_comments}' for comment API. Defaulting based on service.")
-                            api_domain_for_comments = "kemono.cr" if "kemono" in self.service.lower() else "coomer.st"
+                            api_domain_for_comments = remote_config.get_domain("kemono", "primary_domain") if "kemono" in self.service.lower() else remote_config.get_domain("coomer", "primary_domain")
                        
                         comments_data = fetch_post_comments(
                             api_domain_for_comments, self.service, self.user_id, post_id,
@@ -2489,58 +2609,70 @@ class PostProcessorWorker:
             all_files_from_post_api = []
             api_file_domain = urlparse(self.api_url_input).netloc
             
-            if not api_file_domain or ('kemono' not in api_file_domain.lower() and 'coomer' not in api_file_domain.lower() and 'pawchive.st' not in api_file_domain.lower() and 'pawchive.pw' not in api_file_domain.lower()):
-                api_file_domain = "coomer.su" if self.service.lower() in ['onlyfans', 'fansly', 'candfans'] else "kemono.su"
-            elif 'pawchive.st' in api_file_domain.lower() or 'pawchive.pw' in api_file_domain.lower():
-                api_file_domain = "file.pawchive.pw"
+            plat_detected = remote_config.identify_platform(api_file_domain)
+            if not api_file_domain or not plat_detected:
+                coomer_svcs = set(remote_config.get("platforms.coomer.favorites_services", ['onlyfans', 'fansly', 'candfans']) or [])
+                api_file_domain = remote_config.get_domain("coomer", "fallback_domain") if self.service.lower() in coomer_svcs else remote_config.get_domain("kemono", "fallback_domain")
+            elif plat_detected == 'pawchive':
+                api_file_domain = remote_config.get_cdn_file_host("pawchive")
 
-            if post_main_file_info and isinstance(post_main_file_info, dict) and post_main_file_info.get('path'):
-                file_path = post_main_file_info['path'].lstrip('/')
-                original_api_name = post_main_file_info.get('name') or os.path.basename(file_path)
-                if original_api_name:
-                    # Pawchive preview_only files exist only behind the signed temp_url (file server returns 404).
-                    final_url = post_main_file_info.get('url') or post_main_file_info.get('temp_url')
-                    if not final_url or not final_url.startswith('http'):
-                        final_url = f"https://{api_file_domain}/{file_path}" if file_path.startswith('/') else f"https://{api_file_domain}/data/{file_path}"
-                        final_url += f"?f={urllib.parse.quote(original_api_name)}"
-                        
-                    new_main_file_info = {
-                        'url': final_url,
-                        'name': original_api_name,
-                        '_original_name_for_log': original_api_name,
-                        '_is_thumbnail': is_image(original_api_name)
-                    }
-                    for key in ['_original_file_index', '_original_num_files', '_forced_filename_override']:
-                        if key in post_main_file_info:
-                            new_main_file_info[key] = post_main_file_info[key]
-                    all_files_from_post_api.append(new_main_file_info)
+            def _build_api_file_entry(file_obj, label_for_log):
+                if not isinstance(file_obj, dict):
+                    self.logger(f"   ⚠️ Skipping invalid {label_for_log} for post {post_id}: {str(file_obj)[:100]}")
+                    return None
+
+                raw_path = (file_obj.get('path') or '').strip()
+                explicit_url = (
+                    file_obj.get('temp_download_url')
+                    or file_obj.get('url')
+                    or file_obj.get('temp_url')
+                    or ''
+                ).strip()
+                if not raw_path and not explicit_url:
+                    self.logger(f"   ⚠️ Skipping invalid {label_for_log} for post {post_id}: {str(file_obj)[:100]}")
+                    return None
+
+                if explicit_url.startswith(('http://', 'https://')):
+                    final_url = explicit_url
+                    has_temp = True
+                elif raw_path.startswith(('http://', 'https://')):
+                    final_url = raw_path
+                    has_temp = False
                 else:
-                    self.logger(f"   ⚠️ Skipping main file for post {post_id}: Missing name (Path: {file_path})")
+                    rel_path = raw_path.lstrip('/')
+                    final_url = f"https://{api_file_domain}/data/{rel_path}"
+                    has_temp = False
+
+                fallback_name_source = urlparse(final_url).path if not raw_path else raw_path
+                original_name = file_obj.get('name') or os.path.basename(fallback_name_source.lstrip('/'))
+                if not original_name:
+                    self.logger(f"   ⚠️ Skipping {label_for_log} for post {post_id}: Missing name (Path: {raw_path or final_url})")
+                    return None
+
+                if not has_temp and not raw_path.startswith(('http://', 'https://')):
+                    final_url += f"?f={urllib.parse.quote(original_name)}"
+
+                entry = {
+                    'url': final_url,
+                    'name': original_name,
+                    '_original_name_for_log': original_name,
+                    '_is_thumbnail': is_image(original_name),
+                    '_has_temp_url': has_temp,
+                }
+                for key in ['_original_file_index', '_original_num_files', '_forced_filename_override']:
+                    if key in file_obj:
+                        entry[key] = file_obj[key]
+                return entry
+
+            if post_main_file_info:
+                main_entry = _build_api_file_entry(post_main_file_info, "main file")
+                if main_entry:
+                    all_files_from_post_api.append(main_entry)
 
             for idx, att_info in enumerate(post_attachments):
-                if isinstance(att_info, dict) and att_info.get('path'):
-                    att_path = att_info['path'].lstrip('/')
-                    original_api_att_name = att_info.get('name') or os.path.basename(att_path)
-                    if original_api_att_name:
-                        final_url = att_info.get('url') or att_info.get('temp_url')
-                        if not final_url or not final_url.startswith('http'):
-                            final_url = f"https://{api_file_domain}/{att_path}" if att_path.startswith('/') else f"https://{api_file_domain}/data/{att_path}"
-                            final_url += f"?f={urllib.parse.quote(original_api_att_name)}"
-                            
-                        new_att_info = {
-                            'url': final_url,
-                            'name': original_api_att_name,
-                            '_original_name_for_log': original_api_att_name,
-                            '_is_thumbnail': is_image(original_api_att_name)
-                        }
-                        for key in ['_original_file_index', '_original_num_files', '_forced_filename_override']:
-                            if key in att_info:
-                                new_att_info[key] = att_info[key]
-                        all_files_from_post_api.append(new_att_info)
-                    else:
-                        self.logger(f"   ⚠️ Skipping attachment {idx + 1} for post {post_id}: Missing name (Path: {att_path})")
-                else:
-                    self.logger(f"   ⚠️ Skipping invalid attachment {idx + 1} for post {post_id}: {str(att_info)[:100]}")
+                att_entry = _build_api_file_entry(att_info, f"attachment {idx + 1}")
+                if att_entry:
+                    all_files_from_post_api.append(att_entry)
 
             if self.keep_duplicates_mode == DUPLICATE_HANDLING_HASH:
                 unique_files_by_url = {}
@@ -2904,7 +3036,7 @@ class PostProcessorWorker:
                         num_files_in_this_post=actual_num_files,
                         known_name_match_found=known_name_match_found_for_this_file,
                         candidate_chars_for_ai=candidate_chars_for_ai,
-                        single_attempt_only=_is_pawchive_pending_post,
+                        single_attempt_only=(_is_pawchive_pending_post and not file_info_to_dl.get('_has_temp_url')),
                         forced_filename_override=forced_filename_override
                     ))
                     cand_name = file_info_to_dl.get('_original_name_for_log') or file_info_to_dl.get('name') or "Unknown"
@@ -3274,7 +3406,7 @@ class DownloadThread(QThread):
                 cname = self.creator_name_cache.get(ckey) or self.creator_name_cache.get(str(self.user_id))
                 if not cname or str(cname).isdigit():
                     try:
-                        domain = getattr(self, 'domain_override', None) or "pawchive.pw"
+                        domain = getattr(self, 'domain_override', None) or remote_config.get_domain("pawchive", "primary_domain")
                         profile = fetch_creator_profile(self.service, self.user_id, api_domain=domain, proxies=self.proxies)
                         if profile and profile.get("name") and not str(profile["name"]).isdigit():
                             resolved_n = profile["name"].strip()

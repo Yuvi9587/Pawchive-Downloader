@@ -22,12 +22,13 @@ from PySide6.QtGui import (
 )
 
 from ..ui.assets import get_asset_path
+from ..config.remote_config import remote_config
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  Pawchive Supported Platforms
 # ─────────────────────────────────────────────────────────────────────────────
-SUPPORTED_PLATFORMS = {"patreon", "fanbox", "discord"}
+SUPPORTED_PLATFORMS = remote_config.get_supported_platforms()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -42,8 +43,11 @@ class FetchCreatorsApiThread(QThread):
     finished_signal = Signal(bool, str, list)
     status_signal = Signal(str)
 
-    def __init__(self, api_url="https://pawchive.pw/api/v1/creators", save_path=None):
+    def __init__(self, api_url=None, save_path=None):
         super().__init__()
+        if not api_url:
+            dom = remote_config.get_domain("pawchive", "primary_domain")
+            api_url = remote_config.get_endpoint_url(dom, "creators")
         self.api_url = api_url
         self.save_path = save_path
 
@@ -52,22 +56,16 @@ class FetchCreatorsApiThread(QThread):
             self.status_signal.emit("Connecting to Pawchive API (/creators)...")
             import cloudscraper
             scraper = cloudscraper.create_scraper()
-            headers = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                "Accept": "application/json"
-            }
+            headers = remote_config.get_headers("browser", accept="application/json")
             res = scraper.get(self.api_url, headers=headers, timeout=60)
             if res.status_code == 200:
                 data = res.json()
                 if isinstance(data, list):
                     # Filter strictly to Pawchive supported platforms only
+                    supported = remote_config.get_supported_platforms()
                     filtered_data = [
                         c for c in data
-                        if isinstance(c, dict) and (c.get("service") or "").lower().strip() in SUPPORTED_PLATFORMS
+                        if isinstance(c, dict) and (c.get("service") or "").lower().strip() in supported
                     ]
                     if self.save_path:
                         os.makedirs(os.path.dirname(self.save_path), exist_ok=True)
@@ -111,10 +109,11 @@ class LoadLocalCreatorsThread(QThread):
                     data = data[0]
                 filtered_data = []
                 name_cache = {}
+                supported = remote_config.get_supported_platforms()
                 for c in data:
                     if isinstance(c, dict):
                         svc = (c.get("service") or "").lower().strip()
-                        if svc in SUPPORTED_PLATFORMS:
+                        if svc in supported:
                             c["_svc"] = svc
                             cname = (c.get("name") or "").strip()
                             cid = str(c.get("id") or "").strip()
@@ -267,14 +266,7 @@ class _DownloadMediaTask(QRunnable):
 
     def run(self):
         try:
-            headers = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
-            }
+            headers = remote_config.get_headers("browser", accept="image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
             res = requests.get(self.url, headers=headers, timeout=8)
             if res.status_code == 200 and len(res.content) > 64:
                 temp_path = self.disk_path + f".tmp.{os.getpid()}"
@@ -362,7 +354,12 @@ class CreatorMediaManager(QObject):
 
         # 4. Enqueue background download
         self._in_progress.add(cache_key)
-        avatar_url = f"https://pawchive.pw/icons/{svc}/{cid}"
+        avatar_url = remote_config.get_endpoint_url(
+            remote_config.get_domain("pawchive", "primary_domain"),
+            "icons",
+            service=svc,
+            creator_id=cid,
+        )
         task = _DownloadMediaTask("avatar", svc, cid, avatar_url, disk_path, self._signals)
         self._pool.start(task)
         return None
@@ -411,7 +408,12 @@ class CreatorMediaManager(QObject):
 
         # 4. Enqueue background download
         self._in_progress.add(cache_key)
-        banner_url = f"https://pawchive.pw/banners/{svc}/{cid}"
+        banner_url = remote_config.get_endpoint_url(
+            remote_config.get_domain("pawchive", "primary_domain"),
+            "banners",
+            service=svc,
+            creator_id=cid,
+        )
         task = _DownloadMediaTask("banner", svc, cid, banner_url, disk_path, self._signals)
         self._pool.start(task)
         return None
@@ -1675,8 +1677,7 @@ class CreatorsTabWidget(QWidget):
             return ""
         svc = (creator.get("service") or "patreon").lower().strip()
         uid = str(creator.get("id") or "").strip()
-        url_type = "server" if svc == "discord" else "user"
-        return f"https://pawchive.pw/{svc}/{url_type}/{uid}"
+        return remote_config.build_user_url("pawchive", svc, uid, use_server_for_discord=True)
 
     def _update_selection_ui(self):
         creators = self._get_selected_creators()
@@ -1864,8 +1865,12 @@ class CreatorsTabWidget(QWidget):
         self.sync_progress.show()
         self.count_label.setText("Syncing /creators with Pawchive API…")
 
+        creators_api_url = remote_config.get_endpoint_url(
+            remote_config.get_domain("pawchive", "primary_domain"),
+            "creators",
+        )
         self.sync_thread = FetchCreatorsApiThread(
-            api_url="https://pawchive.pw/api/v1/creators",
+            api_url=creators_api_url,
             save_path=self.creators_file_path
         )
         self.sync_thread.status_signal.connect(lambda msg: self.count_label.setText(msg))
@@ -1878,10 +1883,11 @@ class CreatorsTabWidget(QWidget):
 
         if success and data:
             norm = []
+            supported = remote_config.get_supported_platforms()
             for c in data:
                 if isinstance(c, dict):
                     svc = (c.get("service") or "").lower().strip()
-                    if svc in SUPPORTED_PLATFORMS:
+                    if svc in supported:
                         c["_svc"] = svc
                         c["_sname"] = (c.get("name") or "").lower()
                         c["_sid"] = str(c.get("id") or "").strip()

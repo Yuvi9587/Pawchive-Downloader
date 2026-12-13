@@ -7,11 +7,15 @@ from PySide6.QtWidgets import (
 )
 
 from .assets import get_asset_path
+from ..config.remote_config import remote_config
 
 
 # Public read-only Hugging Face JSON endpoint.
 # Fetched strictly in memory on tab activation without downloading or saving any file to disk.
-SUPPORTERS_JSON_URL = "https://huggingface.co/datasets/Yuvi9587/Creators-json/resolve/main/supporters.json"
+SUPPORTERS_JSON_URL = remote_config.get(
+    "app_resources.supporters_json_url",
+    "https://huggingface.co/datasets/Yuvi9587/Creators-json/resolve/main/supporters.json",
+)
 
 _PLATFORM_META = {
     "kofi": ("Ko-fi", "assets/Ko-fi.png", "#F43F5E"),
@@ -117,7 +121,7 @@ class _SupportersFetchWorker(QThread):
         headers = {
             "Accept": "application/json",
             "Cache-Control": "no-cache",
-            "User-Agent": "Pawchive-Downloader",
+            "User-Agent": remote_config.get("headers.support_user_agent", "Pawchive-Downloader"),
         }
         for target_url in self._candidate_urls(self.url):
             try:
@@ -379,7 +383,8 @@ class SupportTabWidget(QWidget):
 
     def on_tab_activated(self):
         """Called when this tab is selected in content_stack."""
-        if SUPPORTERS_JSON_URL and not self._remote_loaded:
+        url = remote_config.get("app_resources.supporters_json_url", SUPPORTERS_JSON_URL)
+        if url and not self._remote_loaded:
             self._fetch_remote_supporters()
 
     def _make_divider(self) -> QFrame:
@@ -500,7 +505,7 @@ class SupportTabWidget(QWidget):
             }}
         """)
         star_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://github.com/Yuvi9587/Pawchive-Downloader"))
+            lambda: QDesktopServices.openUrl(QUrl(remote_config.get("links.github_repo", "https://github.com/Yuvi9587/Pawchive-Downloader")))
         )
         h_layout.addWidget(star_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         content_layout.addWidget(header_frame)
@@ -534,11 +539,11 @@ class SupportTabWidget(QWidget):
 
         support_rows = [
             ("assets/Ko-fi.png", "Ko-fi", "Buy a coffee or send a one-time tip (0% platform fee).",
-             "https://ko-fi.com/yuvi427183", "Tip", "#F43F5E"),
+             remote_config.get("links.kofi", "https://ko-fi.com/yuvi427183"), "Tip", "#F43F5E"),
             ("assets/buymeacoffee.png", "Buy Me a Coffee", "Quick, hassle-free one-time support.",
-             "https://buymeacoffee.com/yuvi9587", "Support", "#EAB308"),
+             remote_config.get("links.buymeacoffee", "https://buymeacoffee.com/yuvi9587"), "Support", "#EAB308"),
             ("assets/patreon.png", "Patreon", "Become a monthly backer for ongoing updates.",
-             "https://www.patreon.com/Yuvi102", "Join", "#F97316"),
+             remote_config.get("links.patreon", "https://www.patreon.com/Yuvi102"), "Join", "#F97316"),
         ]
         for idx, (icon_rel, title, subtitle, url, cta, accent) in enumerate(support_rows):
             sg_layout.addWidget(SupportLinkRow(
@@ -561,10 +566,10 @@ class SupportTabWidget(QWidget):
         community_grid.setColumnStretch(1, 1)
 
         community_links = [
-            ("assets/discord.png", "Discord Server", "Chat & get help", "https://discord.gg/BqP64XTdJN", "#818CF8"),
-            ("assets/github.png", "GitHub", "Source & issues", "https://github.com/Yuvi9587/Pawchive-Downloader", "#60A5FA"),
-            ("assets/instagram.png", "Instagram", "Art & updates", "https://www.instagram.com/uvi.arts/", "#EC4899"),
-            ("assets/Svg/paw-print.svg", "Pawchive.pw", "Official website", "https://pawchive.pw", "#38BDF8"),
+            ("assets/discord.png", "Discord Server", "Chat & get help", remote_config.get("links.discord_invite", "https://discord.gg/BqP64XTdJN"), "#818CF8"),
+            ("assets/github.png", "GitHub", "Source & issues", remote_config.get("links.github_repo", "https://github.com/Yuvi9587/Pawchive-Downloader"), "#60A5FA"),
+            ("assets/instagram.png", "Instagram", "Art & updates", remote_config.get("links.instagram", "https://www.instagram.com/uvi.arts/"), "#EC4899"),
+            ("assets/Svg/paw-print.svg", "Pawchive.pw", "Official website", remote_config.get("links.pawchive_website", "https://pawchive.pw"), "#38BDF8"),
         ]
         for idx, (icon_rel, title, sub, url, hover) in enumerate(community_links):
             r, c = divmod(idx, 2)
@@ -713,8 +718,8 @@ class SupportTabWidget(QWidget):
         footer_row.addStretch(1)
 
         for label_txt, link_url in [
-            ("Report Bug ↗", "https://github.com/Yuvi9587/Pawchive-Downloader/issues"),
-            ("Release Notes ↗", "https://github.com/Yuvi9587/Pawchive-Downloader/releases"),
+            ("Report Bug ↗", remote_config.get("links.github_issues", "https://github.com/Yuvi9587/Pawchive-Downloader/issues")),
+            ("Release Notes ↗", remote_config.get("links.github_releases", "https://github.com/Yuvi9587/Pawchive-Downloader/releases")),
         ]:
             link_btn = QPushButton(label_txt)
             link_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -740,7 +745,8 @@ class SupportTabWidget(QWidget):
         root_layout.addWidget(scroll, 1)
 
     def _fetch_remote_supporters(self, force: bool = False):
-        if not SUPPORTERS_JSON_URL:
+        supporters_url = remote_config.get("app_resources.supporters_json_url", SUPPORTERS_JSON_URL)
+        if not supporters_url:
             return
         if self._supporters_worker and self._supporters_worker.isRunning():
             return
@@ -751,7 +757,7 @@ class SupportTabWidget(QWidget):
             self.supporters_empty_lbl.setText("Loading top supporters...")
             self.supporters_empty_lbl.setVisible(True)
 
-        worker = _SupportersFetchWorker(SUPPORTERS_JSON_URL, parent=self)
+        worker = _SupportersFetchWorker(supporters_url, parent=self)
         worker.loaded.connect(self._on_remote_supporters_loaded)
         worker.failed.connect(self._on_remote_supporters_failed)
         self._supporters_worker = worker

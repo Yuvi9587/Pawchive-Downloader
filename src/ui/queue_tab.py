@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..utils.resolution import get_asset_path
+from ..config.remote_config import remote_config
 
 
 def format_bytes(num_bytes: float) -> str:
@@ -56,7 +57,7 @@ class ServerPingWorker(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._running = True
-        self.target_url = "https://pawchive.pw"
+        self.target_url = remote_config.get_platform_base_url("pawchive")
 
     def stop(self):
         self._running = False
@@ -74,18 +75,19 @@ class ServerPingWorker(QThread):
         import requests
         while self._running:
             try:
-                domain = urlparse(self.target_url).netloc or "pawchive.pw"
+                default_dom = remote_config.get_domain("pawchive", "primary_domain")
+                domain = urlparse(self.target_url).netloc or default_dom
                 t0 = time.perf_counter()
                 resp = requests.head(
                     self.target_url,
                     timeout=6,
-                    headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'},
+                    headers=remote_config.get_headers("browser"),
                     verify=False
                 )
                 latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
                 self.ping_result.emit(resp.status_code, latency_ms, domain)
             except Exception:
-                domain = urlparse(self.target_url).netloc or "pawchive.pw"
+                domain = urlparse(self.target_url).netloc or remote_config.get_domain("pawchive", "primary_domain")
                 self.ping_result.emit(0, 0, domain)
 
             # Sleep 60 seconds between ping checks
@@ -129,7 +131,7 @@ class QueueTabWidget(QWidget):
         # Server response state
         self.server_status_code = 200
         self.server_latency_ms = 45
-        self.server_domain = "pawchive.pw"
+        self.server_domain = remote_config.get_domain("pawchive", "primary_domain")
 
         self._setup_ui()
 

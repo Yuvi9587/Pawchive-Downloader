@@ -1,23 +1,25 @@
 import time
 import cloudscraper
 import json
+from ..config.remote_config import remote_config
 
 def fetch_server_channels(server_id, logger=print, cookies_dict=None, proxies=None):
     """
     Fetches all channels for a given Discord server ID from the API.
     Uses cloudscraper to bypass Cloudflare.
     """
-    api_url = f"https://kemono.cr/api/v1/discord/server/{server_id}"
+    discord_domain = remote_config.get_domain("kemono", "discord_domain") or remote_config.get_domain("kemono", "primary_domain")
+    api_url = remote_config.get_endpoint_url(discord_domain, "discord_server", server_id=server_id)
     logger(f"   Fetching channels for server: {api_url}")
 
     scraper = cloudscraper.create_scraper()
     if proxies:
         scraper.proxies.update(proxies)
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-        'Referer': f'https://kemono.cr/discord/server/{server_id}',
-        'Accept': 'text/css'
-    }
+    headers = remote_config.get_headers(
+        "discord",
+        referer=f'https://{discord_domain}/discord/server/{server_id}',
+        accept=remote_config.get("headers.discord_accept", "text/css"),
+    )
 
     try:
         response = scraper.get(api_url, headers=headers, cookies=cookies_dict, timeout=30)
@@ -39,15 +41,16 @@ def fetch_channel_messages(channel_id, logger=print, cancellation_event=None, pa
     scraper = cloudscraper.create_scraper()
     if proxies:
         scraper.proxies.update(proxies)
-    base_url = f"https://kemono.cr/api/v1/discord/channel/{channel_id}"
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-        'Referer': f'https://kemono.cr/discord/channel/{channel_id}',
-        'Accept': 'text/css'
-    }
+    discord_domain = remote_config.get_domain("kemono", "discord_domain") or remote_config.get_domain("kemono", "primary_domain")
+    base_url = remote_config.get_endpoint_url(discord_domain, "discord_channel", channel_id=channel_id)
+    headers = remote_config.get_headers(
+        "discord",
+        referer=f'https://{discord_domain}/discord/channel/{channel_id}',
+        accept=remote_config.get("headers.discord_accept", "text/css"),
+    )
     
     offset = 0
-    page_size = 150 
+    page_size = int(remote_config.get("api.discord_page_size", 150) or 150)
 
     while True:
         if cancellation_event and cancellation_event.is_set():

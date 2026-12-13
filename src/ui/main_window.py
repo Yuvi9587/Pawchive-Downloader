@@ -70,6 +70,7 @@ from .dialogs.FutureSettingsDialog import FutureSettingsDialog, CountdownMessage
 from .dialogs.ErrorFilesDialog import ErrorFilesDialog
 from .dialogs.DownloadHistoryDialog import DownloadHistoryDialog
 from ..services.updater import UpdateChecker, UpdateDownloader, PatchUpdateChecker
+from ..config.remote_config import remote_config
 from .dialogs.DownloadExtractedLinksDialog import DownloadExtractedLinksDialog
 from .dialogs.ConfirmAddAllDialog import ConfirmAddAllDialog
 from .dialogs.discord_pdf_generator import create_pdf_from_discord_messages
@@ -405,6 +406,7 @@ class DownloaderApp (QWidget ):
         self._check_for_interrupted_session()
         self._cleanup_after_update() 
         self._check_for_patch_update()
+        remote_config.refresh_async(logger=self.log_signal.emit)
         QTimer.singleShot(4000, self._check_and_prune_cache_on_startup)
 
     def _check_and_prune_cache_on_startup(self):
@@ -670,7 +672,8 @@ class DownloaderApp (QWidget ):
                     'Accept-Language': 'en-US,en;q=0.5',
                 }
                 try:
-                    response = session.get(f"https://discord.com/api/v10{endpoint}", headers=headers)
+                    api_base = remote_config.get("platforms.discord.official_api_base", "https://discord.com/api/v10").rstrip("/")
+                    response = session.get(f"{api_base}{endpoint}", headers=headers)
                     response.raise_for_status()
                     return response.json()
                 except Exception:
@@ -765,7 +768,8 @@ class DownloaderApp (QWidget ):
         """Deletes the old executable after a successful update."""
         try:
             app_path = sys.executable
-            old_app_path = os.path.join(os.path.dirname(app_path), "Kemono.Downloader.exe.old")
+            exe_name = remote_config.get("app_resources.exe_name", "Kemono.Downloader.exe")
+            old_app_path = os.path.join(os.path.dirname(app_path), f"{exe_name}.old")
             if os.path.exists(old_app_path):
                 os.remove(old_app_path)
                 self.log_signal.emit("ℹ️ Cleaned up old application file after update.")
@@ -4798,34 +4802,7 @@ class DownloaderApp (QWidget ):
 
         if not direct_api_url:
             api_url_text = self.link_input.text().strip().lower()
-            batch_handlers = {            
-                'kemono.cr': {
-                    'name': 'Kemono Batch',
-                    'txt_file': 'kemono.txt',
-                    'url_regex': r'https?://(?:www\.)?kemono\.(?:su|party|cr)/[^/\s]+/user/\d+(?:/post/\d+)?/?'
-                },
-                'kemono.su': {
-                    'name': 'Kemono Batch',
-                    'txt_file': 'kemono.txt',
-                    'url_regex': r'https?://(?:www\.)?kemono\.(?:su|party|cr)/[^/\s]+/user/\d+(?:/post/\d+)?/?'
-                },
-                'pawchive.pw': {
-                    'name': 'Kemono Batch',
-                    'txt_file': 'kemono.txt',
-                    'url_regex': r'https?://(?:www\.)?pawchive\.(?:pw|st)/[^/\s]+/user/\d+(?:/post/\d+)?/?'
-                },
-
-                'coomer.st': {
-                    'name': 'Coomer Batch',
-                    'txt_file': 'coomer.txt',
-                    'url_regex': r'https?://(?:www\.)?coomer\.(?:su|party|st)/[^/\s]+/user/[^/\s]+(?:/post/\d+)?/?'
-                },
-                'coomer.su': {
-                    'name': 'Coomer Batch',
-                    'txt_file': 'coomer.txt',
-                    'url_regex': r'https?://(?:www\.)?coomer\.(?:su|party|st)/[^/\s]+/user/[^/\s]+(?:/post/\d+)?/?'
-                },
-}
+            batch_handlers = remote_config.get_batch_handlers()
 
             if api_url_text in batch_handlers:
                 handler = batch_handlers[api_url_text]
@@ -7262,15 +7239,7 @@ class DownloaderApp (QWidget ):
 
     def _get_domain_for_service(self, service_name: str, source_api: str = None) -> str:
         """Determines the base domain for a given service."""
-        if source_api and "pawchive" in source_api.lower():
-            return "pawchive.pw"
-        if not isinstance(service_name, str):
-            return "kemono.cr"
-        service_lower = service_name.lower()
-        coomer_primary_services = {'onlyfans', 'fansly', 'manyvids', 'candfans', 'gumroad', 'subscribestar', 'dlsite'}
-        if service_lower in coomer_primary_services:
-            return "coomer.st"
-        return "kemono.cr"
+        return remote_config.get_domain_for_service(service_name, source_api=source_api, mode="primary")
 
     def download_finished(self, total_downloaded, total_skipped, cancelled_by_user, kept_original_names_list=None):
         """
@@ -8580,7 +8549,7 @@ class DownloaderApp (QWidget ):
                     domain = self._get_domain_for_service(service)
                     
                     if hasattr(dialog, 'use_pawchive_cb') and dialog.use_pawchive_cb.isChecked() and domain.startswith("kemono"):
-                        domain = "pawchive.pw"
+                        domain = remote_config.get_domain("pawchive", "primary_domain")
 
                     if service and creator_id:
                         url = f"https://{domain}/{service}/user/{creator_id}"

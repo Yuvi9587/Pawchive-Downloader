@@ -6,6 +6,7 @@ from PySide6.QtCore import QThread, Signal
 
 from ..dialogs.discord_pdf_generator import create_pdf_from_discord_messages
 from ...utils.file_utils import get_app_base_path
+from ...config.remote_config import remote_config
 
 _ff_ver = (datetime.date.today().toordinal() - 735506) // 28
 USERAGENT_FIREFOX = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64; "
@@ -72,7 +73,8 @@ class DiscordDownloadThread(QThread):
                 endpoint += f"&before={last_message_id}"
             
             try:
-                resp = self.session.get(f"https://discord.com/api/v10{endpoint}", headers=headers, timeout=30)
+                api_base = remote_config.get("platforms.discord.official_api_base", "https://discord.com/api/v10").rstrip("/")
+                resp = self.session.get(f"{api_base}{endpoint}", headers=headers, timeout=30)
                 resp.raise_for_status()
                 message_batch = resp.json()
             except Exception as e:

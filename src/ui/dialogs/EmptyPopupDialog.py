@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from ...i18n.translator import get_translation
 from ..assets import get_app_icon_object
 from ...core.api_client import download_from_api
+from ...config.remote_config import remote_config
 from ...utils.network_utils import extract_post_info, prepare_cookies_for_request
 from ...utils.resolution import get_dark_theme
 from .UpdateCheckDialog import UpdateCheckDialog
@@ -108,7 +109,7 @@ class PostsFetcherThread (QThread ):
             self .status_update .emit (self .parent_dialog ._tr ("fetching_posts_for_creator_status_all_pages","Fetching all posts for {creator_name} ({service})... This may take a while.").format (creator_name =creator_name ,service =service ))
 
             domain =self .parent_dialog ._get_domain_for_service (service )
-            api_url_base =f"https://{domain }/api/v1/{service }/user/{user_id }"
+            api_url_base =remote_config .get_endpoint_url (domain ,"posts_no_suffix",service =service ,url_type ="user",user_id =user_id )
             print(f"[DEBUG] API URL: {api_url_base}")
 
 
@@ -474,7 +475,10 @@ class EmptyPopupDialog (QDialog ):
             self ._is_scrolling_titles =False 
 
     def _start_download(self):
-        github_raw_url = "https://media.githubusercontent.com/media/Yuvi9587/Kemono-Downloader/main/data/creators.json"
+        github_raw_url = remote_config.get(
+            "app_resources.creators_json_fallback_url",
+            "https://media.githubusercontent.com/media/Yuvi9587/Kemono-Downloader/main/data/creators.json",
+        )
         
         self.dl_button.setEnabled(False)
         self.dl_progress.show()
@@ -1057,10 +1061,7 @@ class EmptyPopupDialog (QDialog ):
 
     def _get_domain_for_service (self ,service_name ):
         """Determines the base domain for a given service."""
-        service_lower =service_name .lower ()
-        if service_lower in ['onlyfans','fansly']:
-            return "coomer.su"
-        return "kemono.cr"
+        return remote_config.get_domain_for_service(service_name, mode="popup")
 
     def _handle_add_selected (self ):
         """Gathers globally selected creators and processes them."""

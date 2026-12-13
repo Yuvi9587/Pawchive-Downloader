@@ -5,6 +5,7 @@ import urllib.parse
 import requests
 from PySide6.QtCore import QThread, Signal
 from ..utils.file_utils import clean_filename
+from ..config.remote_config import remote_config
 
 try:
     from curl_cffi import requests as cffi_requests
@@ -46,7 +47,7 @@ def is_direct_file_url(url: str) -> bool:
             return True
 
     # Kemono / Coomer / Pawchive data endpoints: /data/xx/yy/hash...
-    if '/data/' in path and any(d in parsed.netloc.lower() for d in ('pawchive', 'kemono', 'coomer')):
+    if '/data/' in path and remote_config.identify_platform(parsed.netloc):
         return True
 
     return False
@@ -110,18 +111,18 @@ class DirectFileDownloadThread(QThread):
         return not self._is_cancelled()
 
     def _get_headers_for_url(self, target_url: str) -> dict:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "*/*"
-        }
-        low = target_url.lower()
-        if "kemono" in low:
-            headers["Referer"] = "https://kemono.su/"
-        elif "coomer" in low:
-            headers["Referer"] = "https://coomer.su/"
-        elif "pawchive" in low:
-            headers["Referer"] = "https://pawchive.pw/"
-            headers["User-Agent"] = "PawchiveClient/1.0.5 (Desktop App)"
+        headers = remote_config.get_headers("browser", accept="*/*")
+        plat = remote_config.identify_platform(target_url)
+        if plat == "kemono":
+            dom = remote_config.get_domain("kemono", "default_referer_domain") or remote_config.get_domain("kemono", "fallback_domain")
+            headers["Referer"] = f"https://{dom}/"
+        elif plat == "coomer":
+            dom = remote_config.get_domain("coomer", "default_referer_domain") or remote_config.get_domain("coomer", "fallback_domain")
+            headers["Referer"] = f"https://{dom}/"
+        elif plat == "pawchive":
+            dom = remote_config.get_domain("pawchive", "primary_domain")
+            headers["Referer"] = f"https://{dom}/"
+            headers["User-Agent"] = remote_config.get("headers.pawchive_client_user_agent", "PawchiveClient/1.0.5 (Desktop App)")
         return headers
 
     def _resolve_filename(self, target_url: str) -> str:
@@ -150,6 +151,15 @@ class DirectFileDownloadThread(QThread):
             return
 
         urls_to_try = [self.url] + [u for u in self.fallback_urls if u and u != self.url]
+        try:
+            parsed_main = urllib.parse.urlparse(self.url)
+            if remote_config.identify_platform(parsed_main.netloc) == "pawchive" and "/data/" in parsed_main.path.lower():
+                for host in remote_config.get_file_hosts("pawchive"):
+                    cand = parsed_main._replace(netloc=host).geturl()
+                    if cand not in urls_to_try:
+                        urls_to_try.append(cand)
+        except Exception:
+            pass
         filename = self._resolve_filename(self.url)
 
         try:

@@ -1,6 +1,7 @@
 import os
 import re
 from urllib.parse import urlparse
+from ..config.remote_config import remote_config
 
 def parse_cookie_string(cookie_string):
     """
@@ -136,7 +137,8 @@ def extract_post_info(url_string):
 
     stripped_url = url_string.strip()
 
-    discord_channel_match = re.search(r'discord\.com/channels/(@me|\d+)/(\d+)', stripped_url)
+    discord_regex = remote_config.get("url_patterns.discord_channel_regex", r'discord\.com/channels/(@me|\d+)/(\d+)')
+    discord_channel_match = re.search(discord_regex, stripped_url)
     if discord_channel_match:
         server_id, channel_id = discord_channel_match.groups()
         return 'discord', server_id, channel_id
@@ -186,9 +188,9 @@ def get_link_platform(url):
         if 'twitter.com' in domain or 'x.com' in domain: return 'twitter/x'
         if 'discord.gg' in domain or 'discord.com/invite' in domain: return 'discord invite'
         if 'pixiv.net' in domain: return 'pixiv'
-        if 'pawchive.st' in domain or 'pawchive.pw' in domain: return 'pawchive'
-        if 'kemono.su' in domain or 'kemono.party' in domain or 'kemono.cr' in domain: return 'kemono'
-        if 'coomer.su' in domain or 'coomer.party' in domain or 'coomer.st' in domain: return 'coomer'
+        plat = remote_config.identify_platform(domain)
+        if plat in ('pawchive', 'kemono', 'coomer'):
+            return plat
         
         parts = domain.split('.')
         if len(parts) >= 2:

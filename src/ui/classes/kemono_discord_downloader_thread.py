@@ -10,6 +10,7 @@ from PySide6.QtCore import QThread, Signal
 try:
     from ...core.discord_client import fetch_server_channels, fetch_channel_messages
     from ...utils.file_utils import clean_filename
+    from ...config.remote_config import remote_config
 except ImportError as e:
     print(f"ERROR: Failed to import required modules for Kemono Discord thread: {e}")
     raise
@@ -134,7 +135,7 @@ class KemonoDiscordDownloadThread(QThread):
         channel_id = file_info['channel_id']
         post_title = file_info.get('post_title', f"Message in channel {channel_id}")
         original_post_id_for_log = file_info.get('message_id', 'N/A')
-        base_kemono_domain = "kemono.cr"
+        base_kemono_domain = remote_config.get_domain("kemono", "discord_domain") or remote_config.get_domain("kemono", "primary_domain")
 
         if not self.scraper:
              try: self.progress_signal.emit(f"   ❌ Cannot download '{original_filename}': Cloudscraper not initialized.")
@@ -174,7 +175,7 @@ class KemonoDiscordDownloadThread(QThread):
                     try: self.file_progress_signal.emit(original_filename, (0, 0))
                     except Exception: pass
 
-                headers = { 'User-Agent': 'Mozilla/5.0 ...', 'Referer': f'https://{base_kemono_domain}/discord/channel/{channel_id}'}
+                headers = remote_config.get_headers("browser", referer=f'https://{base_kemono_domain}/discord/channel/{channel_id}')
                 response = self.scraper.get(file_url, headers=headers, cookies=self.cookies_dict, stream=True, timeout=(15, 120))
                 response.raise_for_status()
 
@@ -384,7 +385,7 @@ class KemonoDiscordDownloadThread(QThread):
                                 file_path = attachment.get('path')
                                 original_filename = attachment.get('name')
                                 if file_path and original_filename:
-                                    base_kemono_domain = "kemono.cr"
+                                    base_kemono_domain = remote_config.get_domain("kemono", "discord_domain") or remote_config.get_domain("kemono", "primary_domain")
                                     if not file_path.startswith('/'): file_path = '/' + file_path
                                     file_url = f"https://{base_kemono_domain}/data{file_path}"
                                     file_tasks.append({

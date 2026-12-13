@@ -9,6 +9,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.poolmanager import PoolManager
 
 from ..utils.network_utils import extract_post_info, prepare_cookies_for_request
+from ..config.remote_config import remote_config
 from ..config.constants import (
     STYLE_DATE_POST_TITLE,
     STYLE_DATE_BASED,
@@ -85,7 +86,7 @@ def fetch_posts_paginated(api_url_base, headers, offset, logger, cancellation_ev
                 raise RuntimeError("Fetch operation cancelled by user while paused.")
             time.sleep(0.5)
         logger("   Post fetching resumed.")
-    fields_to_request = "id,user,service,title,shared_file,added,published,edited,file,attachments,tags,content"
+    fields_to_request = remote_config.get("api.posts_fields", "id,user,service,title,shared_file,added,published,edited,file,attachments,tags,content")
     paginated_url = f'{api_url_base}?o={offset}&fields={fields_to_request}'
     
     max_retries = 3
@@ -149,7 +150,9 @@ def fetch_single_post_data(api_domain, service, user_id, post_id, headers, logge
     Fetches the full data, including the 'content' field, for a single post using cloudscraper.
     Includes RETRY logic for 429 Rate Limit errors.
     """
-    post_api_url = f"https://{api_domain}/api/v1/{service}/user/{user_id}/post/{post_id}"
+    post_api_url = remote_config.get_endpoint_url(
+        api_domain, "post", service=service, url_type="user", user_id=user_id, post_id=post_id
+    )
     logger(f"      Fetching full content for post ID {post_id}...")
 
     # Maximum number of retries before giving up on this post
@@ -213,7 +216,9 @@ def fetch_post_comments(api_domain, service, user_id, post_id, headers, logger, 
     if cancellation_event and cancellation_event.is_set():
         raise RuntimeError("Comment fetch operation cancelled by user.")
 
-    comments_api_url = f"https://{api_domain}/api/v1/{service}/user/{user_id}/post/{post_id}/comments"
+    comments_api_url = remote_config.get_endpoint_url(
+        api_domain, "comments", service=service, url_type="user", user_id=user_id, post_id=post_id
+    )
     logger(f"   Fetching comments: {comments_api_url}")
     
     try:
@@ -233,7 +238,9 @@ def fetch_post_revisions(api_domain, service, user_id, post_id, headers, logger,
     Fetches the revision history for a specific post.
     Endpoint: /v1/{service}/user/{creator_id}/post/{post_id}/revisions
     """
-    url = f"https://{api_domain}/api/v1/{service}/user/{user_id}/post/{post_id}/revisions"
+    url = remote_config.get_endpoint_url(
+        api_domain, "revisions", service=service, url_type="user", user_id=user_id, post_id=post_id
+    )
 
     try:
         request_timeout = (10, 30)
@@ -273,11 +280,11 @@ def download_from_api(
     parsed_input_url_for_domain = urlparse(api_url_input)
     api_domain = parsed_input_url_for_domain.netloc
 
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': f'https://{api_domain}/',
-        'Accept': '*/*'
-    }
+    headers = remote_config.get_headers(
+        "browser",
+        referer=f'https://{api_domain}/',
+        accept='*/*'
+    )
 
     if processed_post_ids is None:
         processed_post_ids = set()
@@ -290,9 +297,10 @@ def download_from_api(
         logger("   Download_from_api cancelled at start.")
         return
     
-    if not any(d in api_domain.lower() for d in ['kemono.su', 'kemono.party', 'kemono.cr', 'pawchive.st', 'pawchive.pw', 'coomer.su', 'coomer.party', 'coomer.st']):
-        logger(f"⚠️ Unrecognized domain '{api_domain}' from input URL. Defaulting to kemono.cr for API calls.")
-        api_domain = "kemono.cr"
+    if not remote_config.is_known_domain(api_domain):
+        default_kemono = remote_config.get_domain("kemono", "primary_domain")
+        logger(f"⚠️ Unrecognized domain '{api_domain}' from input URL. Defaulting to {default_kemono} for API calls.")
+        api_domain = default_kemono
         
     cookies_for_api = None
     if use_cookie and app_base_dir:
@@ -303,7 +311,9 @@ def download_from_api(
         if target_post_id in processed_post_ids:
             logger(f"   Skipping already processed target post ID: {target_post_id}")
             return
-        direct_post_api_url = f"https://{api_domain}/api/v1/{service}/user/{user_id}/post/{target_post_id}"
+        direct_post_api_url = remote_config.get_endpoint_url(
+            api_domain, "post", service=service, url_type="user", user_id=user_id, post_id=target_post_id
+        )
         logger(f"   Attempting direct fetch for target post: {direct_post_api_url}")
         try:
             request_timeout = (30, 60) if proxies else (10, 30)
@@ -349,6 +359,7 @@ def download_from_api(
                             logger(f"   ✅ Recovered {found_rev_files} file(s) from post history.")
 
                 logger(f"   ✅ Direct fetch successful for post {target_post_id}.")
+                direct_post_data['_single_post_fetched'] = True
                 yield [direct_post_data]
                 return
 
@@ -371,14 +382,20 @@ def download_from_api(
     )
 
     should_fetch_all = fetch_all_first or is_manga_mode_fetch_all_and_sort_oldest_first  
-    api_base_url = f"https://{api_domain}/api/v1/{service}/user/{user_id}/posts"
+    api_base_url = remote_config.get_endpoint_url(
+        api_domain, "posts", service=service, url_type="user", user_id=user_id
+    )
     fallback_api_url_base = None
-    if 'pawchive' in api_domain.lower():
-        api_base_url = f"https://{api_domain}/api/v1/{service}/user/{user_id}"
-        fallback_api_url_base = f"https://{api_domain}/api/v1/{service}/user/{user_id}/posts"
+    if remote_config.identify_platform(api_domain) == 'pawchive' or 'pawchive' in api_domain.lower():
+        api_base_url = remote_config.get_endpoint_url(
+            api_domain, "posts_no_suffix", service=service, url_type="user", user_id=user_id
+        )
+        fallback_api_url_base = remote_config.get_endpoint_url(
+            api_domain, "posts", service=service, url_type="user", user_id=user_id
+        )
         logger(f"   ℹ️ Using primary Pawchive endpoint: {api_base_url}")
         
-    page_size = 50
+    page_size = int(remote_config.get("api.page_size", 50) or 50)
     
     if is_manga_mode_fetch_all_and_sort_oldest_first:
         logger(f"   Manga Mode (Style: {manga_filename_style_for_sort_check} - Oldest First Sort Active): Fetching all posts to sort by date...")
@@ -636,24 +653,22 @@ def download_from_api(
         logger(f"❌ Target post {target_post_id} could not be found after checking all relevant pages (final check after loop).")
 
 
-def fetch_creator_profile(service, user_id, api_domain="pawchive.pw", headers=None, proxies=None, cookies_dict=None):
+def fetch_creator_profile(service, user_id, api_domain=None, headers=None, proxies=None, cookies_dict=None):
     """
     Fetches creator metadata from /api/v1/{service}/user/{user_id}/profile or HTML user page.
     Returns dict with {'name': str, 'id': str, 'service': str} or None on failure.
     """
     if not service or not user_id:
         return None
+    if not api_domain:
+        api_domain = remote_config.get_domain("pawchive", "primary_domain")
     service_str = str(service).lower().strip()
     user_id_str = str(user_id).strip()
-    profile_url = f"https://{api_domain}/api/v1/{service_str}/user/{user_id_str}/profile"
+    profile_url = remote_config.get_endpoint_url(
+        api_domain, "profile", service=service_str, user_id=user_id_str
+    )
 
-    req_headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        ),
-        "Accept": "application/json"
-    }
+    req_headers = remote_config.get_headers("browser", accept="application/json")
     if headers and isinstance(headers, dict):
         req_headers.update(headers)
 
@@ -673,12 +688,14 @@ def fetch_creator_profile(service, user_id, api_domain="pawchive.pw", headers=No
     try:
         import re
         user_url = f"https://{api_domain}/{service_str}/user/{user_id_str}"
+        title_regex = remote_config.get("api.html_profile_title_regex", r"<title>([^<|]+)")
+        invalid_titles = {str(t).lower() for t in (remote_config.get("api.html_profile_invalid_titles", []) or [])}
         with requests.get(user_url, headers=req_headers, timeout=8, cookies=cookies_dict, proxies=proxies, verify=False) as resp:
             if resp.status_code == 200:
-                m = re.search(r'<title>([^<|]+)', resp.text)
+                m = re.search(title_regex, resp.text)
                 if m:
                     cand = m.group(1).strip()
-                    if cand and cand.lower() not in ('pawchive', 'kemono', 'coomer', 'error', '404', 'not found', 'untitled'):
+                    if cand and cand.lower() not in invalid_titles:
                         return {"name": cand, "id": user_id_str, "service": service_str}
     except Exception:
         pass

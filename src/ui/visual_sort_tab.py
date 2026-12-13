@@ -8,10 +8,11 @@ from PySide6.QtWidgets import (
     QGroupBox, QTabWidget, QSlider, QSpinBox, QScrollArea,
     QCheckBox, QLineEdit, QFrame, QApplication
 )
-from PySide6.QtGui import QIcon, QFont
-from PySide6.QtCore import Qt, QThread, Signal, QSettings, QSize
+from PySide6.QtGui import QIcon, QFont, QDesktopServices
+from PySide6.QtCore import Qt, QThread, Signal, QSettings, QSize, QUrl
 
 from .assets import get_asset_path
+from ..config.remote_config import remote_config
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -57,18 +58,21 @@ class DownloadWorker(QThread):
         self.is_full_download = is_full_download
 
     def run(self):
+        part_paths = []
         try:
             os.makedirs(self.models_dir, exist_ok=True)
 
             for url, path, label in self.files:
                 self.status_signal.emit(label)
+                part_path = f"{path}.part"
+                part_paths.append(part_path)
                 response = requests.get(url, stream=True, timeout=30)
                 response.raise_for_status()
                 total = int(response.headers.get('content-length', 0))
 
                 downloaded = 0
-                with open(path, 'wb') as f:
-                    for chunk in response.iter_content(chunk_size=8192):
+                with open(part_path, 'wb') as f:
+                    for chunk in response.iter_content(chunk_size=65536):
                         if self.isInterruptionRequested():
                             return
                         if chunk:
@@ -76,6 +80,10 @@ class DownloadWorker(QThread):
                             downloaded += len(chunk)
                             if total > 0:
                                 self.progress_signal.emit(int(downloaded / total * 100))
+
+                if downloaded == 0:
+                    raise RuntimeError(f"Downloaded file for '{os.path.basename(path)}' was empty.")
+                os.replace(part_path, path)
 
             if self.is_full_download or (self.files and "fallback" in self.files[0][0]):
                 self.status_signal.emit("Refreshing AI engine tags in memory...")
@@ -91,6 +99,13 @@ class DownloadWorker(QThread):
             self.finished_signal.emit(True, "Success", self.is_full_download)
         except Exception as e:
             self.finished_signal.emit(False, str(e), self.is_full_download)
+        finally:
+            for p in part_paths:
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -121,16 +136,25 @@ class VisualSortTabWidget(QWidget):
         self.model_path = os.path.join(self.models_dir, "model.onnx")
         self.csv_path = os.path.join(self.models_dir, "selected_tags.csv")
         self.fallback_path = os.path.join(self.models_dir, "fallback.csv")
-        self.fallback_url = "https://huggingface.co/datasets/Yuvi9587/Database/resolve/main/models/fallback.csv"
+        self.fallback_url = remote_config.get(
+            "app_resources.visual_sort_fallback_csv_url",
+            "https://huggingface.co/datasets/Yuvi9587/Database/resolve/main/models/fallback.csv",
+        )
 
-        self.known_txt_url = "https://huggingface.co/datasets/Yuvi9587/Database/resolve/main/Known.txt"
+        self.known_txt_url = remote_config.get(
+            "app_resources.visual_sort_known_txt_url",
+            "https://huggingface.co/datasets/Yuvi9587/Database/resolve/main/Known.txt",
+        )
         self.worker = None
         self.fallback_checker = None
         self.known_checker = None
         self.latest_fallback_etag = self.settings.value("fallback_etag", "", type=str)
         self.latest_known_etag = self.settings.value("known_etag", "", type=str)
 
+        raw_models = remote_config.get("app_resources.visual_sort_models", {}) or {}
         self.model_urls = {
+            int(k): v for k, v in raw_models.items() if str(k).isdigit() and isinstance(v, dict)
+        } or {
             0: {
                 "model": "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/model.onnx",
                 "csv": "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/selected_tags.csv"
@@ -339,6 +363,27 @@ class VisualSortTabWidget(QWidget):
         group_layout.addWidget(self.rb_basic)
         group_layout.addWidget(self.rb_balanced)
         group_layout.addWidget(self.rb_advanced)
+
+        info_row = QHBoxLayout()
+        info_row.setSpacing(int(8 * scale))
+        self.model_files_info_lbl = QLabel(
+            f"Required files in <code>appdata/models/</code>: <b>model.onnx</b> + matching <b>selected_tags.csv</b>"
+        )
+        self.model_files_info_lbl.setStyleSheet("color: #8C929E; font-size: 8pt; font-weight: normal;")
+        self.model_files_info_lbl.setWordWrap(True)
+        info_row.addWidget(self.model_files_info_lbl, 1)
+
+        self.open_models_dir_btn = QPushButton("Open Models Folder")
+        self.open_models_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_models_dir_btn.setStyleSheet(
+            "QPushButton { background-color: #2B2E36; border: 1px solid #424652; border-radius: 4px; "
+            "color: #CBD5E1; font-size: 8pt; font-weight: 500; padding: 3px 10px; } "
+            "QPushButton:hover { background-color: #353944; border-color: #60A5FA; color: #FFFFFF; }"
+        )
+        self.open_models_dir_btn.clicked.connect(self._open_models_folder)
+        info_row.addWidget(self.open_models_dir_btn)
+        group_layout.addLayout(info_row)
+
         layout.addWidget(self.group_box)
 
         # Fallback Tags Group
@@ -721,6 +766,18 @@ class VisualSortTabWidget(QWidget):
         <p style='color: #E2E8F0; font-size: 9pt; font-style: italic;'>
         Note: If an image fails both stages, it is placed into an "Unknown" folder to prevent misfiling.
         </p>
+
+        <hr style='border: none; border-top: 1px solid #3E424B;'>
+
+        <h3 style='color: #F6AD55;'>Manual Model Installation</h3>
+        <p style='color: #D1D5DB; font-size: 9.5pt; line-height: 140%;'>
+        If you download a model manually from Hugging Face instead of using the built-in downloader,
+        place <b>both</b> files inside <code>appdata/models/</code> (accessible via <b>Open Models Folder</b>):<br>
+        • <code>model.onnx</code> — the ONNX vision model<br>
+        • <code>selected_tags.csv</code> — the matching tag index CSV from the <b>same</b> model repository<br><br>
+        If <code>model.onnx</code> is already present without <code>selected_tags.csv</code>, clicking
+        <b>Download</b> will let you keep your existing <code>model.onnx</code> and download only the missing CSV files.
+        </p>
         """)
         guide_html.setWordWrap(True)
         guide_layout.addWidget(guide_html)
@@ -733,6 +790,16 @@ class VisualSortTabWidget(QWidget):
     #  Model & Download Management
     # ─────────────────────────────────────────────────────────────────────────
 
+    def _open_models_folder(self):
+        os.makedirs(self.models_dir, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.models_dir))
+
+    def _has_valid_file(self, path: str) -> bool:
+        try:
+            return os.path.isfile(path) and os.path.getsize(path) > 0
+        except OSError:
+            return False
+
     def _update_installed_status(self):
         text_basic = "Basic - Fast (~379MB)"
         text_balanced = "Balanced - Recommended (~440MB)"
@@ -742,7 +809,9 @@ class VisualSortTabWidget(QWidget):
         self.rb_balanced.setText(text_balanced)
         self.rb_advanced.setText(text_advanced)
 
-        is_installed = os.path.exists(self.model_path) and os.path.exists(self.csv_path)
+        has_model = self._has_valid_file(self.model_path)
+        has_csv = self._has_valid_file(self.csv_path)
+        is_installed = has_model and has_csv
 
         if is_installed:
             installed_id = self.settings.value("installed_model", -1, type=int)
@@ -758,21 +827,72 @@ class VisualSortTabWidget(QWidget):
                 "font-size: 8pt; font-weight: bold; color: #48BB78; background-color: #1A3626; "
                 "border: 1px solid #276749; border-radius: 4px; padding: 4px 8px;"
             )
+            self.download_btn.setText(" Download / Re-install Selected Model")
+            if installed_id == -1 and self.status_label.text() in ("Ready.", "Found model.onnx, but selected_tags.csv is missing."):
+                self.status_label.setText("Ready (manual model.onnx + selected_tags.csv detected).")
+        elif has_model and not has_csv:
+            self.model_status_badge.setText("Missing selected_tags.csv")
+            self.model_status_badge.setStyleSheet(
+                "font-size: 8pt; font-weight: bold; color: #F6AD55; background-color: #36281A; "
+                "border: 1px solid #744210; border-radius: 4px; padding: 4px 8px;"
+            )
+            self.download_btn.setText(" Download Missing Tags CSV / Model")
+            self.status_label.setText(
+                "Found model.onnx, but selected_tags.csv is missing in appdata/models/."
+            )
+        elif not has_model and has_csv:
+            self.model_status_badge.setText("Missing model.onnx")
+            self.model_status_badge.setStyleSheet(
+                "font-size: 8pt; font-weight: bold; color: #F6AD55; background-color: #36281A; "
+                "border: 1px solid #744210; border-radius: 4px; padding: 4px 8px;"
+            )
+            self.download_btn.setText(" Download Selected Model")
+            self.status_label.setText(
+                "Found selected_tags.csv, but model.onnx is missing in appdata/models/."
+            )
         else:
             self.model_status_badge.setText("No Model Installed")
             self.model_status_badge.setStyleSheet(
                 "font-size: 8pt; font-weight: bold; color: #E53E3E; background-color: #361A1A; "
                 "border: 1px solid #742A2A; border-radius: 4px; padding: 4px 8px;"
             )
+            self.download_btn.setText(" Download Selected Model")
 
     def _start_model_download(self):
         selected_id = self.radio_group.checkedId()
-        installed_id = self.settings.value("installed_model", -1, type=int)
+        has_model = self._has_valid_file(self.model_path)
+        has_csv = self._has_valid_file(self.csv_path)
 
-        if selected_id == installed_id and os.path.exists(self.model_path):
+        raw_models = remote_config.get("app_resources.visual_sort_models", {}) or {}
+        if str(selected_id) in raw_models and isinstance(raw_models[str(selected_id)], dict):
+            urls = raw_models[str(selected_id)]
+        else:
+            urls = self.model_urls[selected_id]
+        fallback_url = remote_config.get("app_resources.visual_sort_fallback_csv_url", self.fallback_url)
+
+        download_model_file = True
+        if has_model and not has_csv:
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Existing model.onnx Detected")
+            msg.setIcon(QMessageBox.Icon.Question)
+            msg.setText(
+                "An existing model.onnx was found in appdata/models/, but selected_tags.csv is missing.\n\n"
+                "Make sure the selected architecture above matches your model.onnx, then choose:"
+            )
+            keep_btn = msg.addButton("Keep model.onnx (Download CSVs Only)", QMessageBox.ButtonRole.AcceptRole)
+            re_btn = msg.addButton("Re-download Full Model", QMessageBox.ButtonRole.DestructiveRole)
+            cancel_btn = msg.addButton(QMessageBox.StandardButton.Cancel)
+            msg.setDefaultButton(keep_btn)
+            msg.exec()
+            clicked = msg.clickedButton()
+            if clicked == cancel_btn:
+                return
+            if clicked == keep_btn:
+                download_model_file = False
+        elif has_model and has_csv:
             reply = QMessageBox.question(
                 self, "Model Already Installed",
-                "This AI model is already installed. Do you want to re-download and replace it?",
+                "An AI model (model.onnx) is already in appdata/models/. Do you want to re-download and replace it?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
             if reply != QMessageBox.StandardButton.Yes:
@@ -784,23 +904,11 @@ class VisualSortTabWidget(QWidget):
         self.progress_bar.show()
         self.progress_bar.setValue(0)
 
-        try:
-            if os.path.exists(self.model_path):
-                os.remove(self.model_path)
-            if os.path.exists(self.csv_path):
-                os.remove(self.csv_path)
-            if os.path.exists(self.fallback_path):
-                os.remove(self.fallback_path)
-        except OSError as e:
-            print(f"Warning: Could not delete old model files: {e}")
-
-        urls = self.model_urls[selected_id]
-
-        files_to_download = [
-            (urls["model"], self.model_path, "Downloading AI vision model..."),
-            (urls["csv"], self.csv_path, "Downloading tags database..."),
-            (self.fallback_url, self.fallback_path, "Downloading fallback tags...")
-        ]
+        files_to_download = []
+        if download_model_file:
+            files_to_download.append((urls["model"], self.model_path, "Downloading AI vision model..."))
+        files_to_download.append((urls["csv"], self.csv_path, "Downloading tags database..."))
+        files_to_download.append((fallback_url, self.fallback_path, "Downloading fallback tags..."))
 
         self.worker = DownloadWorker(files_to_download, self.models_dir, self.model_path, self.csv_path, is_full_download=True)
         self.worker.status_signal.connect(self.status_label.setText)
@@ -937,16 +1045,30 @@ class VisualSortTabWidget(QWidget):
 
     def _on_master_toggled(self, checked: bool):
         # Check if model is installed
-        model_installed = os.path.exists(self.model_path) and os.path.exists(self.csv_path)
+        has_model = self._has_valid_file(self.model_path)
+        has_csv = self._has_valid_file(self.csv_path)
+        model_installed = has_model and has_csv
         if checked and not model_installed:
-            self.model_status_badge.setText("Notice: Download Model Below")
-            self.model_status_badge.setStyleSheet(
-                "font-size: 8pt; font-weight: bold; color: #E53E3E; background-color: #361A1A; "
-                "border: 1px solid #742A2A; border-radius: 4px; padding: 4px 8px;"
-            )
+            if has_model and not has_csv:
+                self.model_status_badge.setText("Missing selected_tags.csv")
+                self.model_status_badge.setStyleSheet(
+                    "font-size: 8pt; font-weight: bold; color: #F6AD55; background-color: #36281A; "
+                    "border: 1px solid #744210; border-radius: 4px; padding: 4px 8px;"
+                )
+            else:
+                self.model_status_badge.setText("Notice: Download Model Below")
+                self.model_status_badge.setStyleSheet(
+                    "font-size: 8pt; font-weight: bold; color: #E53E3E; background-color: #361A1A; "
+                    "border: 1px solid #742A2A; border-radius: 4px; padding: 4px 8px;"
+                )
             self.tab_widget.setCurrentIndex(0)
             if hasattr(self.parent_app, 'log_signal'):
-                self.parent_app.log_signal.emit("[Visual Sort] Enabled. Note: Please download an AI model below.")
+                msg = (
+                    "[Visual Sort] Enabled. Found model.onnx, but selected_tags.csv is missing."
+                    if (has_model and not has_csv)
+                    else "[Visual Sort] Enabled. Note: Please download an AI model below."
+                )
+                self.parent_app.log_signal.emit(msg)
 
         # Persist permanently
         if hasattr(self.parent_app, 'settings'):

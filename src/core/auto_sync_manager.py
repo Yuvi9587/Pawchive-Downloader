@@ -4,6 +4,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal, QEvent
 from PySide6.QtWidgets import QApplication
 from .platform_database import PlatformDatabaseManager
+from ..config.remote_config import remote_config
 
 class AppEventFilter(QObject):
     def __init__(self):
@@ -104,15 +105,7 @@ class AutoSyncManager(QObject):
                                 continue
                             
                             # Construct URL
-                            if platform_name == 'kemono':
-                                url = f"https://kemono.su/{service}/user/{creator_id}"
-                            elif platform_name == 'pawchive':
-                                url = f"https://pawchive.pw/{service}/user/{creator_id}"
-                            elif platform_name == 'coomer':
-                                url = f"https://coomer.su/{service}/user/{creator_id}"
-
-                            else:
-                                url = f"https://{platform_name}.su/{service}/user/{creator_id}" # Fallback
+                            url = remote_config.build_user_url(platform_name, service, creator_id, use_server_for_discord=False)
                                 
                             subs.append({
                                 'url': url,

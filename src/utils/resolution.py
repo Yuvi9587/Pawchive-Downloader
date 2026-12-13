@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QSize, QUrl, QTimer, QDate
 from PySide6.QtGui import QIntValidator, QFont, QIcon, QPixmap, QDesktopServices
 
 from ..config.constants import *
+from ..config.remote_config import remote_config
 from ..ui.assets import get_asset_path, get_asset_html_path
 
 
@@ -156,7 +157,7 @@ def setup_ui(main_app):
         "QPushButton:hover { background: transparent; border: none; } "
         "QPushButton:pressed { background: transparent; border: none; }"
     )
-    main_app.paw_website_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://pawchive.pw")))
+    main_app.paw_website_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(remote_config.get("links.pawchive_website", "https://pawchive.pw"))))
     sb_layout.addWidget(main_app.paw_website_btn, 0, Qt.AlignmentFlag.AlignCenter)
 
     # ══════════════════════════════════════════════════════════════════════════

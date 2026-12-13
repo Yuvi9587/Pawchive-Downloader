@@ -20,6 +20,7 @@ from .assets import get_asset_path
 from ..utils.network_utils import prepare_cookies_for_request
 from .dialogs.CookieHelpDialog import CookieHelpDialog
 from ..core.favorites_manager import UserFavoritesManager
+from ..config.remote_config import remote_config
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -42,13 +43,7 @@ class FavoriteArtistsFetcherThread(QThread):
             self.logger_func(f"[FavArtistsFetcher] {msg}")
 
     def _get_domain_for_service(self, service_name, source_api=None):
-        if source_api and "pawchive" in source_api.lower():
-            return "pawchive.pw"
-        service_lower = (service_name or "").lower()
-        coomer_primary_services = {'onlyfans', 'fansly', 'manyvids', 'candfans'}
-        if service_lower in coomer_primary_services:
-            return "coomer.st"
-        return "kemono.cr"
+        return remote_config.get_domain_for_service(service_name, source_api=source_api, mode="favorites")
 
     def run(self):
         scraper = cloudscraper.create_scraper()
@@ -60,9 +55,13 @@ class FavoriteArtistsFetcherThread(QThread):
         self.progress_signal.emit(0, 0)
 
         api_sources = [
-            {"name": "Kemono.cr", "url": "https://kemono.cr/api/v1/account/favorites?type=artist", "domain": "kemono.cr", "fallback": "kemono.su"},
-            {"name": "Coomer.st", "url": "https://coomer.st/api/v1/account/favorites?type=artist", "domain": "coomer.st", "fallback": "coomer.su"},
-            {"name": "Pawchive", "url": "https://pawchive.pw/api/v1/account/favorites?type=artist", "domain": "pawchive.pw", "fallback": "pawchive.st"}
+            {
+                "name": s["name"],
+                "url": s["artists_url"],
+                "domain": s["domain"],
+                "fallback": s["fallback"],
+            }
+            for s in remote_config.get_favorites_sources()
         ]
 
         for idx, source in enumerate(api_sources):
@@ -86,11 +85,11 @@ class FavoriteArtistsFetcherThread(QThread):
                     )
 
             try:
-                headers = {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                    'Referer': f"https://{source['domain']}/favorites",
-                    'Accept': 'application/json, text/css, */*'
-                }
+                headers = remote_config.get_headers(
+                    "browser",
+                    referer=f"https://{source['domain']}/favorites",
+                    accept=remote_config.get("headers.favorites_accept", "application/json, text/css, */*"),
+                )
                 res = scraper.get(source['url'], headers=headers, cookies=cookies_dict, timeout=20)
                 res.raise_for_status()
                 data = res.json()
@@ -164,9 +163,13 @@ class FavoritePostsFetcherThread(QThread):
         self.progress_signal.emit(0, 0)
 
         api_sources = [
-            {"name": "Kemono.cr", "url": "https://kemono.cr/api/v1/account/favorites?type=post", "domain": "kemono.cr", "fallback": "kemono.su"},
-            {"name": "Coomer.st", "url": "https://coomer.st/api/v1/account/favorites?type=post", "domain": "coomer.st", "fallback": "coomer.su"},
-            {"name": "Pawchive", "url": "https://pawchive.pw/api/v1/account/favorites?type=post", "domain": "pawchive.pw", "fallback": "pawchive.st"}
+            {
+                "name": s["name"],
+                "url": s["posts_url"],
+                "domain": s["domain"],
+                "fallback": s["fallback"],
+            }
+            for s in remote_config.get_favorites_sources()
         ]
 
         if self.target_domain_preference:
@@ -196,11 +199,11 @@ class FavoritePostsFetcherThread(QThread):
                     )
 
             try:
-                headers = {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                    'Referer': f"https://{source['domain']}/favorites",
-                    'Accept': 'application/json, text/css, */*'
-                }
+                headers = remote_config.get_headers(
+                    "browser",
+                    referer=f"https://{source['domain']}/favorites",
+                    accept=remote_config.get("headers.favorites_accept", "application/json, text/css, */*"),
+                )
                 res = scraper.get(source['url'], headers=headers, cookies=cookies_dict, timeout=20)
                 res.raise_for_status()
                 data = res.json()
@@ -910,7 +913,7 @@ class FavoritesTabWidget(QWidget):
         if ok and text.strip():
             raw = text.strip()
             svc, cid = None, None
-            m = re.search(r'(?:kemono|coomer|pawchive)[^/]+/([^/]+)/user/([^/?#]+)', raw, re.IGNORECASE)
+            m = re.search(remote_config.get("url_patterns.creator_url_regex", r'(?:kemono|coomer|pawchive)[^/]+/([^/]+)/user/([^/?#]+)'), raw, re.IGNORECASE)
             if m:
                 svc = m.group(1).lower()
                 cid = m.group(2)
@@ -924,7 +927,7 @@ class FavoritesTabWidget(QWidget):
                     "service": svc,
                     "id": cid,
                     "name": cid,
-                    "url": f"https://pawchive.pw/{svc}/user/{cid}"
+                    "url": remote_config.build_user_url("pawchive", svc, cid, use_server_for_discord=False)
                 }
                 self.fav_manager.add_creator(creator)
                 self._filter_artists()
@@ -972,7 +975,7 @@ class FavoritesTabWidget(QWidget):
                 "service": a.get("service") or "patreon",
                 "id": str(a.get("id") or ""),
                 "name": a.get("name") or "Artist",
-                "url": a.get("url") or f"https://pawchive.pw/{a.get('service')}/user/{a.get('id')}"
+                "url": a.get("url") or remote_config.build_user_url("pawchive", a.get('service'), str(a.get('id') or ''), use_server_for_discord=False)
             }
             if self.fav_manager.add_creator(creator):
                 added_count += 1
@@ -1084,7 +1087,7 @@ class FavoritesTabWidget(QWidget):
                 "service": svc,
                 "id": cid,
                 "name": artist_data.get("name") or "Artist",
-                "url": artist_data.get("url") or f"https://pawchive.pw/{svc}/user/{cid}"
+                "url": artist_data.get("url") or remote_config.build_user_url("pawchive", svc, cid, use_server_for_discord=False)
             }
             if hasattr(self.parent_app.posts_tab, "_close_post_detail"):
                 self.parent_app.posts_tab._close_post_detail()
@@ -1141,7 +1144,7 @@ class FavoritesTabWidget(QWidget):
     def _download_single_artist(self, a: dict):
         if not a:
             return
-        url = a.get("url") or f"https://pawchive.pw/{a.get('service')}/user/{a.get('id')}"
+        url = a.get("url") or remote_config.build_user_url("pawchive", a.get('service'), str(a.get('id') or ''), use_server_for_discord=False)
         name = a.get("name") or "Artist"
         self.parent_app.favorite_download_queue.append({
             'url': url,
@@ -1164,7 +1167,7 @@ class FavoritesTabWidget(QWidget):
             self.parent_app.log_signal.emit(f"Queuing {len(selected_artists)} favorite artist(s) for download.")
 
         for a in selected_artists:
-            url = a.get("url") or f"https://pawchive.pw/{a.get('service')}/user/{a.get('id')}"
+            url = a.get("url") or remote_config.build_user_url("pawchive", a.get('service'), str(a.get('id') or ''), use_server_for_discord=False)
             name = a.get("name") or "Artist"
             self.parent_app.favorite_download_queue.append({
                 'url': url,
@@ -1196,11 +1199,11 @@ class FavoritesTabWidget(QWidget):
         pref_platform = self.posts_platform_combo.currentText()
         target_domain = None
         if pref_platform == "Kemono":
-            target_domain = "kemono.cr"
+            target_domain = remote_config.get_domain("kemono", "primary_domain")
         elif pref_platform == "Coomer":
-            target_domain = "coomer.st"
+            target_domain = remote_config.get_domain("coomer", "primary_domain")
         elif pref_platform == "Pawchive":
-            target_domain = "pawchive.pw"
+            target_domain = remote_config.get_domain("pawchive", "primary_domain")
 
         logger_func = self.parent_app.log_signal.emit if hasattr(self.parent_app, 'log_signal') else print
         creator_cache = getattr(self.parent_app, 'creator_name_cache', {})
@@ -1465,7 +1468,7 @@ class FavoritesTabWidget(QWidget):
         svc = post_data.get("service") or "patreon"
         cid = str(post_data.get("creator_id") or post_data.get("user") or "")
         pid = str(post_data.get("post_id") or post_data.get("id") or "")
-        return f"https://pawchive.pw/{svc}/user/{cid}/post/{pid}" if cid else f"https://pawchive.pw/{svc}/post/{pid}"
+        return remote_config.build_user_url("pawchive", svc, cid, post_id=pid, use_server_for_discord=False)
 
     def _download_single_post(self, post_data: dict):
         if not post_data:

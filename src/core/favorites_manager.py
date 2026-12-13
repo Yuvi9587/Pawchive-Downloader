@@ -2,6 +2,7 @@ import os
 import json
 from datetime import datetime
 from PySide6.QtCore import QObject, Signal
+from ..config.remote_config import remote_config
 
 
 class UserFavoritesManager(QObject):
@@ -61,7 +62,7 @@ class UserFavoritesManager(QObject):
                 "service": svc,
                 "id": cid,
                 "name": creator.get("name") or "Unknown",
-                "url": creator.get("url") or f"https://pawchive.pw/{svc}/user/{cid}",
+                "url": creator.get("url") or remote_config.build_user_url("pawchive", svc, cid, use_server_for_discord=False),
                 "favorited": creator.get("favorited", 0),
                 "updated": creator.get("updated") or "",
                 "date_added": datetime.now().isoformat()
@@ -85,7 +86,7 @@ class UserFavoritesManager(QObject):
                 "service": svc,
                 "id": cid,
                 "name": creator.get("name") or "Unknown",
-                "url": creator.get("url") or f"https://pawchive.pw/{svc}/user/{cid}",
+                "url": creator.get("url") or remote_config.build_user_url("pawchive", svc, cid, use_server_for_discord=False),
                 "favorited": creator.get("favorited", 0),
                 "updated": creator.get("updated") or "",
                 "date_added": datetime.now().isoformat()
@@ -190,7 +191,7 @@ class UserFavoritesManager(QObject):
                 "creator_name": cname,
                 "post_id": pid,
                 "title": title,
-                "url": f"https://pawchive.pw/{svc}/user/{cid}/post/{pid}" if cid else f"https://pawchive.pw/{svc}/post/{pid}",
+                "url": remote_config.build_user_url("pawchive", svc, cid, post_id=pid, use_server_for_discord=False),
                 "published": str(pub),
                 "added_date": datetime.now().isoformat(),
                 "thumb_url": thumb,

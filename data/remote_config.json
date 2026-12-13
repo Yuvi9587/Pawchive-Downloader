@@ -1,0 +1,209 @@
+{
+  "schema_version": 1,
+  "file_hosts": {
+    "pawchive": [
+      "file.pawchive.pw",
+      "fox.pawchive.pw",
+      "n4.pawchive.pw",
+      "n2.pawchive.pw",
+      "n1.pawchive.pw",
+      "file.pawchive.st",
+      "fox.pawchive.st"
+    ]
+  },
+  "platforms": {
+    "pawchive": {
+      "primary_domain": "pawchive.pw",
+      "fallback_domain": "pawchive.st",
+      "domains": [
+        "pawchive.pw",
+        "pawchive.st"
+      ],
+      "website_url": "https://pawchive.pw",
+      "file_host": "file.pawchive.pw",
+      "fallback_file_hosts": [
+        "fox.pawchive.pw",
+        "n4.pawchive.pw",
+        "n2.pawchive.pw",
+        "n1.pawchive.pw"
+      ],
+      "file_host_fallbacks": {
+        "file.pawchive.st": "fox.pawchive.st",
+        "file.pawchive.pw": "fox.pawchive.pw"
+      },
+      "img_host": "img.pawchive.pw",
+      "img_fallback_hosts": [
+        "img.kemono.su"
+      ],
+      "thumbnail_path_prefix": "/thumbnail/data",
+      "supported_services": [
+        "patreon",
+        "fanbox",
+        "discord"
+      ]
+    },
+    "kemono": {
+      "primary_domain": "kemono.cr",
+      "fallback_domain": "kemono.su",
+      "default_referer_domain": "kemono.su",
+      "domains": [
+        "kemono.cr",
+        "kemono.su",
+        "kemono.party"
+      ],
+      "img_host": "img.kemono.su",
+      "discord_domain": "kemono.cr",
+      "subdomain_template": "n{i}.{base_domain}",
+      "max_subdomains": 4
+    },
+    "coomer": {
+      "primary_domain": "coomer.st",
+      "fallback_domain": "coomer.su",
+      "default_referer_domain": "coomer.su",
+      "domains": [
+        "coomer.st",
+        "coomer.su",
+        "coomer.party"
+      ],
+      "primary_services": [
+        "onlyfans",
+        "fansly",
+        "manyvids",
+        "candfans",
+        "gumroad",
+        "subscribestar",
+        "dlsite"
+      ],
+      "favorites_services": [
+        "onlyfans",
+        "fansly",
+        "manyvids",
+        "candfans"
+      ],
+      "popup_services": [
+        "onlyfans",
+        "fansly"
+      ],
+      "subdomain_template": "n{i}.{base_domain}",
+      "max_subdomains": 4
+    },
+    "discord": {
+      "official_api_base": "https://discord.com/api/v10"
+    }
+  },
+  "api": {
+    "posts_fields": "id,user,service,title,shared_file,added,published,edited,file,attachments,tags,content",
+    "page_size": 50,
+    "discord_page_size": 150,
+    "endpoints": {
+      "creators": "/api/v1/creators",
+      "posts": "/api/v1/{service}/{url_type}/{user_id}/posts",
+      "posts_no_suffix": "/api/v1/{service}/{url_type}/{user_id}",
+      "post": "/api/v1/{service}/{url_type}/{user_id}/post/{post_id}",
+      "comments": "/api/v1/{service}/{url_type}/{user_id}/post/{post_id}/comments",
+      "revisions": "/api/v1/{service}/{url_type}/{user_id}/post/{post_id}/revisions",
+      "profile": "/api/v1/{service}/user/{user_id}/profile",
+      "favorites_artists": "/api/v1/account/favorites?type=artist",
+      "favorites_posts": "/api/v1/account/favorites?type=post",
+      "discord_server": "/api/v1/discord/server/{server_id}",
+      "discord_channel": "/api/v1/discord/channel/{channel_id}",
+      "icons": "/icons/{service}/{creator_id}",
+      "banners": "/banners/{service}/{creator_id}"
+    },
+    "html_profile_title_regex": "<title>([^<|]+)",
+    "html_profile_invalid_titles": [
+      "pawchive",
+      "kemono",
+      "coomer",
+      "error",
+      "404",
+      "not found",
+      "untitled"
+    ]
+  },
+  "headers": {
+    "browser_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "discord_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+    "pawchive_client_user_agent": "PawchiveClient/1.0.5 (Desktop App)",
+    "mega_user_agent": "Kemono-Downloader/1.0",
+    "support_user_agent": "Pawchive-Downloader",
+    "discord_accept": "text/css",
+    "favorites_accept": "application/json, text/css, */*"
+  },
+  "cloud_hosts": {
+    "mega_api_url": "https://g.api.mega.co.nz",
+    "gofile_accounts_url": "https://api.gofile.io/accounts",
+    "gofile_contents_url_template": "https://api.gofile.io/contents/{content_id}?cache=true&sortField=createTime&sortDirection=1",
+    "gdrive_uc_url_template": "https://drive.google.com/uc?export=download&id={file_id}",
+    "dropbox_direct_host": "https://dl.dropboxusercontent.com"
+  },
+  "app_resources": {
+    "remote_config_urls": [
+      "https://huggingface.co/datasets/Yuvi9587/Database/resolve/main/remote_config.json"
+    ],
+    "patch_json_url": "https://huggingface.co/Yuvi9587/Kemono-Downloader-Patches/raw/main/patch.json",
+    "github_releases_api_url": "https://api.github.com/repos/Yuvi9587/Pawchive-Downloader/releases/latest",
+    "exe_name": "Pawchive.Downloader.exe",
+    "creators_json_fallback_url": "https://media.githubusercontent.com/media/Yuvi9587/Kemono-Downloader/main/data/creators.json",
+    "supporters_json_url": "https://huggingface.co/datasets/Yuvi9587/Creators-json/resolve/main/supporters.json",
+    "visual_sort_fallback_csv_url": "https://huggingface.co/datasets/Yuvi9587/Database/resolve/main/models/fallback.csv",
+    "visual_sort_known_txt_url": "https://huggingface.co/datasets/Yuvi9587/Database/resolve/main/Known.txt",
+    "visual_sort_models": {
+      "0": {
+        "model": "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/model.onnx",
+        "csv": "https://huggingface.co/SmilingWolf/wd-vit-tagger-v3/resolve/main/selected_tags.csv"
+      },
+      "1": {
+        "model": "https://huggingface.co/SmilingWolf/wd-swinv2-tagger-v3/resolve/main/model.onnx",
+        "csv": "https://huggingface.co/SmilingWolf/wd-swinv2-tagger-v3/resolve/main/selected_tags.csv"
+      },
+      "2": {
+        "model": "https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3/resolve/main/model.onnx",
+        "csv": "https://huggingface.co/SmilingWolf/wd-eva02-large-tagger-v3/resolve/main/selected_tags.csv"
+      }
+    }
+  },
+  "links": {
+    "pawchive_website": "https://pawchive.pw",
+    "github_repo": "https://github.com/Yuvi9587/Pawchive-Downloader",
+    "github_issues": "https://github.com/Yuvi9587/Pawchive-Downloader/issues",
+    "github_releases": "https://github.com/Yuvi9587/Pawchive-Downloader/releases",
+    "about_github_repo": "https://github.com/Yuvi63771/Kemono-Downloader",
+    "discord_invite": "https://discord.gg/BqP64XTdJN",
+    "kofi": "https://ko-fi.com/yuvi427183",
+    "buymeacoffee": "https://buymeacoffee.com/yuvi9587",
+    "patreon": "https://www.patreon.com/Yuvi102",
+    "instagram": "https://www.instagram.com/uvi.arts/"
+  },
+  "batch_handlers": {
+    "kemono.cr": {
+      "name": "Kemono Batch",
+      "txt_file": "kemono.txt",
+      "url_regex": "https?://(?:www\\.)?kemono\\.(?:su|party|cr)/[^/\\s]+/user/\\d+(?:/post/\\d+)?/?"
+    },
+    "kemono.su": {
+      "name": "Kemono Batch",
+      "txt_file": "kemono.txt",
+      "url_regex": "https?://(?:www\\.)?kemono\\.(?:su|party|cr)/[^/\\s]+/user/\\d+(?:/post/\\d+)?/?"
+    },
+    "pawchive.pw": {
+      "name": "Kemono Batch",
+      "txt_file": "kemono.txt",
+      "url_regex": "https?://(?:www\\.)?pawchive\\.(?:pw|st)/[^/\\s]+/user/\\d+(?:/post/\\d+)?/?"
+    },
+    "coomer.st": {
+      "name": "Coomer Batch",
+      "txt_file": "coomer.txt",
+      "url_regex": "https?://(?:www\\.)?coomer\\.(?:su|party|st)/[^/\\s]+/user/[^/\\s]+(?:/post/\\d+)?/?"
+    },
+    "coomer.su": {
+      "name": "Coomer Batch",
+      "txt_file": "coomer.txt",
+      "url_regex": "https?://(?:www\\.)?coomer\\.(?:su|party|st)/[^/\\s]+/user/[^/\\s]+(?:/post/\\d+)?/?"
+    }
+  },
+  "url_patterns": {
+    "discord_channel_regex": "discord\\.com/channels/(@me|\\d+)/(\\d+)",
+    "creator_url_regex": "(?:kemono|coomer|pawchive)[^/]+/([^/]+)/user/([^/?#]+)"
+  }
+}

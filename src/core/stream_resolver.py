@@ -17,6 +17,7 @@ import hashlib
 from urllib.parse import urlparse, urlencode, parse_qs, urlunparse, urljoin
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, QMetaObject, Qt
+from ..config.remote_config import remote_config
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -137,7 +138,8 @@ class _MegaProxy:
             raise ValueError(f"Unexpected MEGA key length: {len(enc_key)}")
 
         # Request MEGA API for download URL
-        api_url = "https://g.api.mega.co.nz/cs"
+        mega_base = remote_config.get("cloud_hosts.mega_api_url", "https://g.api.mega.co.nz").rstrip("/")
+        api_url = f"{mega_base}/cs"
         payload = [{"a": "g", "g": 1, "p": handle}]
         resp = requests.post(api_url, json=payload, timeout=20)
         resp.raise_for_status()
@@ -428,7 +430,8 @@ class CloudStreamResolver(QObject):
     def _resolve_dropbox(url: str) -> str:
         """Rewrites a Dropbox share URL to a direct stream URL (no download)."""
         # Replace www.dropbox.com with dl.dropboxusercontent.com
-        url = re.sub(r"(?i)https?://(?:www\.)?dropbox\.com", "https://dl.dropboxusercontent.com", url)
+        dropbox_host = remote_config.get("cloud_hosts.dropbox_direct_host", "https://dl.dropboxusercontent.com").rstrip("/")
+        url = re.sub(r"(?i)https?://(?:www\.)?dropbox\.com", dropbox_host, url)
         # Remove dl=0 / dl=1 params and add raw=1
         url = re.sub(r"[?&]dl=\d", "", url)
         url = re.sub(r"[?&]raw=\d", "", url)
@@ -448,13 +451,15 @@ class CloudStreamResolver(QObject):
         if not file_id:
             raise ValueError(f"Could not extract Google Drive file ID from: {url}")
 
-        stream_url = f"https://drive.google.com/uc?export=download&id={file_id}&confirm=1"
+        gdrive_tpl = remote_config.get("cloud_hosts.gdrive_uc_url_template", "https://drive.google.com/uc?export=download&id={file_id}")
+        gdrive_base = gdrive_tpl.format(file_id=file_id)
+        stream_url = f"{gdrive_base}&confirm=1"
 
         try:
             session = _req.Session()
             # CRITICAL: stream=True prevents downloading multi-gigabyte video files into RAM!
             resp = session.get(
-                f"https://drive.google.com/uc?export=download&id={file_id}",
+                gdrive_base,
                 allow_redirects=True,
                 stream=True,
                 timeout=10,
@@ -487,7 +492,7 @@ class CloudStreamResolver(QObject):
             resp.close()
 
             if confirm:
-                stream_url = f"https://drive.google.com/uc?export=download&id={file_id}&confirm={confirm}"
+                stream_url = f"{gdrive_base}&confirm={confirm}"
         except Exception:
             pass
 

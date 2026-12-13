@@ -27,6 +27,7 @@ from PySide6.QtGui import (
 from ..config.constants import (
     DATE_FILTER_EXACT, DATE_FILTER_AFTER, DATE_FILTER_BEFORE, DATE_FILTER_RANGE
 )
+from ..config.remote_config import remote_config
 
 from ..ui.assets import get_asset_path, get_asset_html_path
 from .creators_tab import (
@@ -36,7 +37,7 @@ from .media_viewer import PawchiveMediaViewerDialog, extract_media_items_from_po
 from .post_detail_view import PostDetailView
 
 
-SUPPORTED_PLATFORMS = {"patreon", "fanbox", "discord"}
+SUPPORTED_PLATFORMS = remote_config.get_supported_platforms()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -95,7 +96,9 @@ def normalize_pawchive_thumbnail_url(path: str, temp_url: str = None) -> str:
                     normalized_path = f"{first[1:]}/{rest}"
                 else:
                     normalized_path = trimmed
-                return f"https://img.pawchive.pw/thumbnail/data/{normalized_path}"
+                img_host = remote_config.get_img_host("pawchive")
+                thumb_prefix = remote_config.get_thumbnail_prefix()
+                return f"https://{img_host}{thumb_prefix}/{normalized_path}"
             return path
 
         trimmed = path.lstrip('/')
@@ -107,7 +110,9 @@ def normalize_pawchive_thumbnail_url(path: str, temp_url: str = None) -> str:
         else:
             normalized_path = trimmed
 
-        return f"https://img.pawchive.pw/thumbnail/data/{normalized_path}"
+        img_host = remote_config.get_img_host("pawchive")
+        thumb_prefix = remote_config.get_thumbnail_prefix()
+        return f"https://{img_host}{thumb_prefix}/{normalized_path}"
 
     if temp_url:
         return temp_url
@@ -201,14 +206,7 @@ class _DownloadThumbTask(QRunnable):
 
     def run(self):
         try:
-            headers = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
-            }
+            headers = remote_config.get_headers("browser", accept="image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
             res = requests.get(self.url, headers=headers, timeout=10)
             if res.status_code == 200 and len(res.content) > 64:
                 temp_path = self.disk_path + f".tmp.{os.getpid()}"
@@ -1001,8 +999,7 @@ class CreatorAboutDialog(QDialog):
         name = self.creator.get("name") or "Creator"
         svc = (self.creator.get("service") or "patreon").capitalize()
         cid = str(self.creator.get("id") or "")
-        url_type = "server" if svc.lower() == "discord" else "user"
-        pawchive_url = f"https://pawchive.pw/{svc.lower()}/{url_type}/{cid}"
+        pawchive_url = remote_config.build_user_url("pawchive", svc.lower(), cid, use_server_for_discord=True)
 
         title_lbl = QLabel(f"<b>{name}</b>")
         title_lbl.setStyleSheet(f"font-size: {int(14 * scale)}pt; color: #FFFFFF;")
@@ -1083,14 +1080,7 @@ class FetchMultipleCreatorPostsThread(QThread):
         errors = []
         total = len(self.creators)
 
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            ),
-            "Accept": "application/json"
-        }
+        headers = remote_config.get_headers("browser", accept="application/json")
 
         try:
             import cloudscraper
@@ -1116,7 +1106,8 @@ class FetchMultipleCreatorPostsThread(QThread):
                     continue
 
                 url_type = "server" if svc == "discord" else "user"
-                api_url = f"https://pawchive.pw/api/v1/{svc}/{url_type}/{cid}"
+                paw_dom = remote_config.get_domain("pawchive", "primary_domain")
+                api_url = remote_config.get_endpoint_url(paw_dom, "posts_no_suffix", service=svc, url_type=url_type, user_id=cid)
 
                 # When searching with a query and fetch_all is enabled, paginate through
                 # all matching pages on Pawchive so user gets complete catalog results
@@ -2385,9 +2376,10 @@ class PostsTabWidget(QWidget):
                 if isinstance(data, list):
                     if data and isinstance(data[0], list):
                         data = data[0]
+                    supported = remote_config.get_supported_platforms()
                     self.all_creators_cache = [
                         c for c in data
-                        if isinstance(c, dict) and (c.get("service") or "").lower().strip() in SUPPORTED_PLATFORMS
+                        if isinstance(c, dict) and (c.get("service") or "").lower().strip() in supported
                     ]
             except Exception:
                 pass
@@ -2415,8 +2407,7 @@ class PostsTabWidget(QWidget):
             return ""
         svc = (creator.get("service") or "patreon").lower().strip()
         cid = str(creator.get("id") or "").strip()
-        url_type = "server" if svc == "discord" else "user"
-        return f"https://pawchive.pw/{svc}/{url_type}/{cid}"
+        return remote_config.build_user_url("pawchive", svc, cid, use_server_for_discord=True)
 
     def _update_active_creators_ui(self):
         count = len(self.current_creators)
@@ -2696,8 +2687,9 @@ class PostsTabWidget(QWidget):
                 parts = [p for p in clean_tok.split("/") if p and p not in ("http:", "https:")]
                 svc = default_service
                 cid = None
+                supported = remote_config.get_supported_platforms()
                 for idx, p in enumerate(parts):
-                    if p.lower() in SUPPORTED_PLATFORMS:
+                    if p.lower() in supported:
                         svc = p.lower()
                         if idx + 2 < len(parts) and parts[idx + 1] in ("user", "server"):
                             cid = parts[idx + 2]
@@ -3207,8 +3199,7 @@ class PostsTabWidget(QWidget):
             or (self.current_creator.get("id") if self.current_creator else "")
         ).strip()
         pid = str(post.get("id") or "").strip()
-        url_type = "server" if svc == "discord" else "user"
-        return f"https://pawchive.pw/{svc}/{url_type}/{cid}/post/{pid}"
+        return remote_config.build_user_url("pawchive", svc, cid, post_id=pid, use_server_for_discord=True)
 
     def _copy_focused_post_url(self):
         post = self._get_focused_post()

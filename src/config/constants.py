@@ -1,4 +1,4 @@
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 CONFIG_ORGANIZATION_NAME = "KemonoDownloader"
 CONFIG_APP_NAME_MAIN = "ApplicationSettings"

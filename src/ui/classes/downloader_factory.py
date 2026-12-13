@@ -3,7 +3,8 @@ import requests
 from urllib.parse import urlparse
 
 from ...utils.network_utils import prepare_cookies_for_request
-from ...utils.file_utils import clean_folder_name 
+from ...utils.file_utils import clean_folder_name
+from ...config.remote_config import remote_config
 
 from .discord_downloader_thread import DiscordDownloadThread
 from .drive_downloader_thread import DriveDownloadThread
@@ -35,7 +36,7 @@ def create_downloader_thread(main_app, api_url, service, id1, id2, effective_out
         )
 
     # Pawchive / Kemono Discord channels
-    if service == 'discord' and any(domain in api_url for domain in ['pawchive.st', 'pawchive.pw', 'kemono.cr', 'kemono.su', 'kemono.party']):
+    if service == 'discord' and remote_config.identify_platform(api_url) in ('pawchive', 'kemono'):
         main_app.log_signal.emit("ℹ️ Pawchive Discord URL detected. Starting dedicated downloader.")
         cookies = prepare_cookies_for_request(
             use_cookie_flag=main_app.use_cookie_checkbox.isChecked(),
@@ -43,7 +44,7 @@ def create_downloader_thread(main_app, api_url, service, id1, id2, effective_out
             selected_cookie_file_path=main_app.selected_cookie_filepath,
             app_base_dir=main_app.app_base_dir,
             logger_func=main_app.log_signal.emit,
-            target_domain='pawchive.pw'
+            target_domain=remote_config.get_domain("pawchive", "primary_domain")
         )
         return KemonoDiscordDownloadThread(
             server_id=id1,

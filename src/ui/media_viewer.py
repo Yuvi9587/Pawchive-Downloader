@@ -23,6 +23,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QVideoWidget
 
 from ..ui.assets import get_asset_path, get_asset_html_path
+from ..config.remote_config import remote_config
 
 try:
     from curl_cffi import requests as cffi_requests
@@ -58,7 +59,9 @@ def _normalize_kemono_thumb_subpath(subpath: str) -> str:
         normalized_path = f"{first[1:]}/{rest}"
     else:
         normalized_path = trimmed
-    return f"https://img.pawchive.pw/thumbnail/data/{normalized_path}"
+    img_host = remote_config.get_img_host("pawchive")
+    thumb_prefix = remote_config.get_thumbnail_prefix()
+    return f"https://{img_host}{thumb_prefix}/{normalized_path}"
 
 
 def normalize_media_url(path: str, temp_url: str = None, server: str = None) -> str:
@@ -81,8 +84,11 @@ def normalize_media_url(path: str, temp_url: str = None, server: str = None) -> 
         return temp_url or ""
 
     if path.startswith("http://") or path.startswith("https://"):
-        if "img.pawchive.pw/thumbnail/data/" in path:
-            return path.replace("img.pawchive.pw/thumbnail/data/", "file.pawchive.pw/data/")
+        img_host = remote_config.get_img_host("pawchive")
+        file_host = remote_config.get_cdn_file_host("pawchive")
+        thumb_prefix = remote_config.get_thumbnail_prefix().lstrip("/")
+        if f"{img_host}/{thumb_prefix}/" in path:
+            return path.replace(f"{img_host}/{thumb_prefix}/", f"{file_host}/data/")
         return path
     if path.startswith("//"):
         return f"https:{path}"
@@ -95,7 +101,8 @@ def normalize_media_url(path: str, temp_url: str = None, server: str = None) -> 
     elif clean_path.startswith("data/"):
         clean_path = clean_path[len("data/"):]
 
-    return f"https://file.pawchive.pw/data/{clean_path}"
+    file_host = remote_config.get_cdn_file_host("pawchive")
+    return f"https://{file_host}/data/{clean_path}"
 
 
 def normalize_thumb_url(path: str, temp_url: str = None) -> str:
@@ -202,7 +209,9 @@ def extract_media_items_from_post(post: dict) -> list:
             elif cpath.startswith("data/"):
                 cpath = cpath[len("data/"):]
 
-            for srv in [server, "https://file.pawchive.pw", "https://fox.pawchive.pw", "https://n4.pawchive.pw", "https://n2.pawchive.pw", "https://n1.pawchive.pw"]:
+            cdn_hosts = [remote_config.get_cdn_file_host("pawchive")] + remote_config.get_cdn_fallback_hosts("pawchive")
+            srv_candidates = [server] + [f"https://{h}" for h in cdn_hosts if h]
+            for srv in srv_candidates:
                 if srv:
                     cand = f"{srv.rstrip('/')}/data/{cpath}"
                     if cand != url and cand not in fallbacks:
@@ -228,11 +237,11 @@ def extract_media_items_from_post(post: dict) -> list:
 
     # 1. Main post file
     main_file = post.get("file")
-    if isinstance(main_file, dict) and (main_file.get("path") or main_file.get("url") or main_file.get("temp_url")):
+    if isinstance(main_file, dict) and (main_file.get("path") or main_file.get("url") or main_file.get("temp_download_url") or main_file.get("temp_url")):
         _add_media_candidate(
             main_file.get("path") or "",
             main_file.get("name") or "",
-            main_file.get("temp_url") or main_file.get("url") or "",
+            main_file.get("temp_download_url") or main_file.get("temp_url") or main_file.get("url") or "",
             server=main_file.get("server") or ""
         )
 
@@ -240,11 +249,11 @@ def extract_media_items_from_post(post: dict) -> list:
     attachments = post.get("attachments")
     if isinstance(attachments, list):
         for att in attachments:
-            if isinstance(att, dict) and (att.get("path") or att.get("url") or att.get("temp_url")):
+            if isinstance(att, dict) and (att.get("path") or att.get("url") or att.get("temp_download_url") or att.get("temp_url")):
                 _add_media_candidate(
                     att.get("path") or "",
                     att.get("name") or "",
-                    att.get("temp_url") or att.get("url") or "",
+                    att.get("temp_download_url") or att.get("temp_url") or att.get("url") or "",
                     server=att.get("server") or ""
                 )
 
@@ -358,18 +367,12 @@ class _MediaStreamWorker(QThread):
         self._is_cancelled = True
 
     def _get_headers_for_url(self, target_url: str) -> dict:
-        is_kemono = "kemono" in target_url or "coomer" in target_url
-        if is_kemono:
-            return {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                "Referer": "https://kemono.su/" if "kemono" in target_url else "https://coomer.su/",
-                "Accept": "*/*"
-            }
-        return {
-            "User-Agent": "PawchiveClient/1.0.5 (Desktop App)",
-            "Referer": "https://pawchive.pw/",
-            "Accept": "*/*"
-        }
+        plat = remote_config.identify_platform(target_url)
+        if plat in ("kemono", "coomer"):
+            ref_dom = remote_config.get_domain(plat, "default_referer_domain") or remote_config.get_domain(plat, "fallback_domain")
+            return remote_config.get_headers("browser", referer=f"https://{ref_dom}/", accept="*/*")
+        paw_dom = remote_config.get_domain("pawchive", "primary_domain")
+        return remote_config.get_headers("pawchive_client", referer=f"https://{paw_dom}/", accept="*/*")
 
     def _download_stream(self, target_url: str, temp_path: str) -> tuple:
         """Downloads a URL with proper headers and curl_cffi fallback on 403."""
@@ -468,18 +471,12 @@ class _BatchHDLoaderWorker(QThread):
         self._is_cancelled = True
 
     def _get_headers_for_url(self, target_url: str) -> dict:
-        is_kemono = "kemono" in target_url or "coomer" in target_url
-        if is_kemono:
-            return {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                "Referer": "https://kemono.su/" if "kemono" in target_url else "https://coomer.su/",
-                "Accept": "*/*"
-            }
-        return {
-            "User-Agent": "PawchiveClient/1.0.5 (Desktop App)",
-            "Referer": "https://pawchive.pw/",
-            "Accept": "*/*"
-        }
+        plat = remote_config.identify_platform(target_url)
+        if plat in ("kemono", "coomer"):
+            ref_dom = remote_config.get_domain(plat, "default_referer_domain") or remote_config.get_domain(plat, "fallback_domain")
+            return remote_config.get_headers("browser", referer=f"https://{ref_dom}/", accept="*/*")
+        paw_dom = remote_config.get_domain("pawchive", "primary_domain")
+        return remote_config.get_headers("pawchive_client", referer=f"https://{paw_dom}/", accept="*/*")
 
     def _download_task_file(self, target_url: str, tmp_path: str) -> bool:
         headers = self._get_headers_for_url(target_url)
